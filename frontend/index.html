@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>wally</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="frame" class="frame">
+      <!-- Draggable top bar + test text box (interactive) -->
+      <header id="topbar" class="topbar" data-interactive="true">
+        <div id="drag-row" class="drag-row">
+          <span class="brand">Wally</span>
+          <span id="protect-badge" class="badge badge-warn">CHECKING</span>
+          <button id="close-btn" class="close-btn" type="button">Close</button>
+        </div>
+        <div class="input-row">
+          <input
+            id="test-input"
+            class="test-input"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Click to test focus..."
+          />
+          <span class="key-hint">Enter/Esc</span>
+        </div>
+      </header>
+
+      <!-- Empty click-through interior (NOT interactive) -->
+      <main class="interior">
+        <div class="interior-label">Click-through area</div>
+        <div id="diag-readout" class="diag-readout">
+          <div id="diag-flags" class="diag-line">Waiting for window flags...</div>
+          <div id="diag-geom" class="diag-line">--</div>
+          <div id="diag-error" class="diag-error" hidden></div>
+        </div>
+      </main>
+
+      <!-- 8 resize edges and corners (interactive) -->
+      <div class="resize resize-n" data-resize="North" data-interactive="true"></div>
+      <div class="resize resize-s" data-resize="South" data-interactive="true"></div>
+      <div class="resize resize-w" data-resize="West" data-interactive="true"></div>
+      <div class="resize resize-e" data-resize="East" data-interactive="true"></div>
+      <div class="resize resize-nw" data-resize="NorthWest" data-interactive="true"></div>
+      <div class="resize resize-ne" data-resize="NorthEast" data-interactive="true"></div>
+      <div class="resize resize-sw" data-resize="SouthWest" data-interactive="true"></div>
+      <div class="resize resize-se" data-resize="SouthEast" data-interactive="true"></div>
+    </div>
+
+    <script src="shared/geometry.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

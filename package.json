@@ -1,0 +1,15 @@
+{
+  "name": "wally",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Floating overlay combining Android phone mirroring and an AI meeting copilot",
+  "license": "MIT",
+  "scripts": {
+    "dev": "tauri dev",
+    "tauri": "tauri",
+    "test": "node --test \"frontend/test/**/*.test.js\""
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}
