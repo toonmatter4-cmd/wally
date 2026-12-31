@@ -1,4 +1,4 @@
-// Pure side-bar button catalog and layout-fit math for Step 1.
+// Pure side-bar button catalog and layout-fit math.
 // Kept free of DOM and Tauri calls so it can be tested with `node --test`.
 (function (root) {
   'use strict';
@@ -15,14 +15,14 @@
   var SIDEBAR_MAX_ROWS = 5;
 
   var AI_BUTTONS = {
-    meeting: { id: 'meeting', label: 'Meeting: Off', note: 'Meeting audio arrives in Step 2.' },
-    listen: { id: 'listen', label: 'Listen', note: 'Listen arrives in Step 2.' },
-    see: { id: 'see', label: 'See', note: 'See arrives in Step 2.' },
+    meeting: { id: 'meeting', label: 'Meeting: Off', note: 'Meeting audio arrives in Step 2B.' },
+    listen: { id: 'listen', label: 'Listen', note: 'Listen arrives in Step 2B.' },
+    see: { id: 'see', label: 'See', note: '' },
     seePhone: { id: 'seePhone', label: 'See phone', note: 'See phone arrives in Step 4.' },
-    retry: { id: 'retry', label: 'Retry', note: 'Retry arrives in Step 2.' },
-    clearHistory: { id: 'clearHistory', label: 'Clear history', note: 'Clear history arrives in Step 2.' },
-    newTopic: { id: 'newTopic', label: 'New topic', note: 'New topic arrives in Step 2.' },
-    cancel: { id: 'cancel', label: 'Cancel', note: 'Cancel arrives in Step 2.' }
+    retry: { id: 'retry', label: 'Retry', note: '' },
+    clearHistory: { id: 'clearHistory', label: 'Clear history', note: '' },
+    newTopic: { id: 'newTopic', label: 'New topic', note: '' },
+    cancel: { id: 'cancel', label: 'Cancel', note: '' }
   };
 
   var PHONE_BUTTONS = {

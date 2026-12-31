@@ -44,10 +44,15 @@ test('defaults match SPEC.md: 5 AI buttons and 5 Phone buttons', () => {
   assert.equal(PHONE_DEFAULT_IDS.length, 5);
 });
 
-test('every unbuilt button gives an arrives in Step N note and Meeting starts Off', () => {
-  for (const btn of Object.values(AI_BUTTONS)) {
-    assert.match(btn.note, /arrives in Step \d\./);
-  }
+test('unbuilt buttons give Step notes while Step 2A buttons are live and Meeting starts Off', () => {
+  assert.match(AI_BUTTONS.meeting.note, /Step 2B\./);
+  assert.match(AI_BUTTONS.listen.note, /Step 2B\./);
+  assert.match(AI_BUTTONS.seePhone.note, /Step 4\./);
+  assert.equal(AI_BUTTONS.see.note, '');
+  assert.equal(AI_BUTTONS.retry.note, '');
+  assert.equal(AI_BUTTONS.cancel.note, '');
+  assert.equal(AI_BUTTONS.clearHistory.note, '');
+  assert.equal(AI_BUTTONS.newTopic.note, '');
   for (const btn of Object.values(PHONE_BUTTONS)) {
     assert.match(btn.note, /arrives in Step \d\./);
   }

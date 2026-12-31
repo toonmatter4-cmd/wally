@@ -32,6 +32,7 @@ const AFFINITY_EXCLUDE_FROM_CAPTURE: u32 = 17;
 const FOCUS_GRACE_MS: u64 = 350;
 
 pub const OVERLAY_LABEL: &str = "overlay";
+pub const SETTINGS_LABEL: &str = "settings";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -484,17 +485,67 @@ pub fn restore_from_tray(app: &AppHandle) {
     );
 }
 
-/// Single Panic entry point (extended in Steps 2, 3, and 4).
+/// Applies `WDA_EXCLUDEFROMCAPTURE` and `WS_EX_TOOLWINDOW` to the Settings window while keeping
+/// it focusable (`WS_EX_NOACTIVATE` and `WS_EX_TRANSPARENT` cleared) so keys/inputs work.
+pub fn harden_settings_window(window: &WebviewWindow) {
+    let _ = window.set_content_protected(true);
+    let _ = window.set_focusable(true);
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.set_ignore_cursor_events(false);
+    win32::harden_focusable_tool_window(window);
+}
+
+pub fn toggle_settings_window(app: &AppHandle) {
+    let Some(w) = app.get_webview_window(SETTINGS_LABEL) else {
+        return;
+    };
+    if w.is_visible().unwrap_or(false) {
+        let _ = w.hide();
+    } else {
+        harden_settings_window(&w);
+        let _ = w.show();
+        let _ = w.set_focus();
+        let _ = w.emit("settings_opened", serde_json::json!({}));
+    }
+}
+
+pub fn open_settings_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(SETTINGS_LABEL) {
+        harden_settings_window(&w);
+        let _ = w.show();
+        let _ = w.set_focus();
+        let _ = w.emit("settings_opened", serde_json::json!({}));
+    }
+}
+
+pub fn hide_settings_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(SETTINGS_LABEL) {
+        let _ = w.hide();
+    }
+}
+
+/// Single Panic entry point (extended in Steps 2A, 2B, 3, and 4).
 ///
-/// Step 1 behavior:
-/// 1. If the test text box had focus, return focus to the previous app and restore `WS_EX_NOACTIVATE`.
-/// 2. Reset `meeting_on` to `false` (Step 2 will stop audio capture and wipe the buffer here).
-/// 3. Hide the window immediately. If Wally is ALREADY hidden, leave it hidden (never show it).
-/// 4. Remember whether Wally was a pill or window so tray restore brings it back the same way.
-/// 5. Emit `panic` so the UI closes any open in-page menus and clears temporary notices.
+/// Step 2A behavior:
+/// 1. If the question box had focus, return focus to the previous app and restore `WS_EX_NOACTIVATE`.
+/// 2. Close the Settings window and emit `panic` so any unsaved text in Settings is discarded.
+/// 3. Cancel any active AI request, discard partial answer, reject late results, clear Retry input
+///    and held screenshot, reset follow-up context, keep completed history collapsed.
+/// 4. Reset `meeting_on` to `false` (Step 2B stops real audio capture and wipes the buffer here).
+/// 5. Hide the overlay immediately. If Wally is ALREADY hidden, leave it hidden (never show it).
+/// 6. Remember whether Wally was a pill or window so tray restore brings it back the same way.
 pub fn trigger_panic(app: &AppHandle) {
     let state = app.state::<Arc<OverlayState>>();
     let (_was_visible, was_collapsed) = lock(&state.shell).on_panic();
+
+    // Close Settings immediately and discard any unsaved text inside it.
+    if let Some(settings_win) = app.get_webview_window(SETTINGS_LABEL) {
+        let _ = settings_win.emit("panic", serde_json::json!({}));
+        let _ = settings_win.hide();
+    }
+
+    // Cancel any active AI request, discard partial/retry/screenshot, reset follow-ups, collapse history.
+    let ai_snap = app.state::<Arc<crate::ai::AiController>>().panic_reset();
 
     if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
         if state.is_text_input_active() {
@@ -504,6 +555,7 @@ pub fn trigger_panic(app: &AppHandle) {
         }
         let _ = window.hide();
         refresh_diag(&window, state.inner());
+        let _ = window.emit("ai_state", ai_snap);
         let _ = window.emit(
             "panic",
             serde_json::json!({
@@ -827,6 +879,27 @@ mod win32 {
         }
     }
 
+    pub fn harden_focusable_tool_window(window: &WebviewWindow) {
+        let Ok(hwnd) = window.hwnd() else {
+            return;
+        };
+        // SAFETY: `hwnd` is a live window handle owned by this process.
+        unsafe {
+            let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let wanted = (current | WS_EX_TOOLWINDOW.0 as isize)
+                & !(WS_EX_NOACTIVATE.0 as isize | WS_EX_TRANSPARENT.0 as isize);
+            if wanted != current {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
+            }
+            let mut affinity = 0u32;
+            if GetWindowDisplayAffinity(hwnd, &mut affinity).is_ok()
+                && affinity != WDA_EXCLUDEFROMCAPTURE.0
+            {
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
+        }
+    }
+
     pub fn read_style(window: &WebviewWindow) -> Result<StyleReport, String> {
         let hwnd = window.hwnd().map_err(|e| e.to_string())?;
         let mut affinity = 0u32;
@@ -869,6 +942,7 @@ mod win32 {
         false
     }
     pub fn restore_foreground(_: isize) {}
+    pub fn harden_focusable_tool_window(_: &WebviewWindow) {}
     pub fn read_style(_: &WebviewWindow) -> Result<StyleReport, String> {
         Err("Windows only".to_string())
     }

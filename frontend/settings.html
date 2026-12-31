@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Wally Settings</title>
+    <link rel="stylesheet" href="settings.css" />
+  </head>
+  <body>
+    <main class="container">
+      <h1>Wally Settings</h1>
+      <p class="subtitle">
+        Keys are stored in Windows Credential Manager — never in files or logs. This window is hidden from screen capture.
+      </p>
+
+      <section class="card">
+        <h2>API Keys</h2>
+        <div class="provider-group">
+          <h3>Groq (primary)</h3>
+          <div id="groq-slots" class="slots"></div>
+        </div>
+        <div class="provider-group">
+          <h3>Gemini (optional fallback)</h3>
+          <div id="gemini-slots" class="slots"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>AI Behavior</h2>
+
+        <div class="row">
+          <div>
+            <div class="label">Follow-ups</div>
+            <div class="hint">Include the last 3 completed Q&amp;As. Off by default.</div>
+          </div>
+          <div class="segmented">
+            <button id="followups-off" class="seg-btn" type="button">Off</button>
+            <button id="followups-on" class="seg-btn" type="button">On</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <div>
+            <div class="label">Web search mode</div>
+            <div class="hint">Applies to the active profile.</div>
+          </div>
+          <div class="segmented">
+            <button id="web-auto" class="seg-btn" type="button">Auto</button>
+            <button id="web-always" class="seg-btn" type="button">Always</button>
+            <button id="web-never" class="seg-btn" type="button">Never</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <div>
+            <div class="label">Active profile</div>
+            <div class="hint">Choose which instruction profile is used.</div>
+          </div>
+          <div id="profile-buttons" class="segmented wrap"></div>
+        </div>
+
+        <div class="models-grid">
+          <label class="field">
+            <span>Groq chat model</span>
+            <input id="model-groq-chat" type="text" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span>Groq web search model</span>
+            <input id="model-groq-web" type="text" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span>Groq vision model</span>
+            <input id="model-groq-vision" type="text" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span>Gemini fallback model (optional)</span>
+            <input id="model-gemini" type="text" autocomplete="off" spellcheck="false" placeholder="Leave blank until chosen" />
+          </label>
+        </div>
+
+        <div class="actions-row">
+          <button id="save-ai-btn" class="primary-btn" type="button">Save AI Settings</button>
+          <button id="new-topic-btn" class="secondary-btn" type="button">New topic</button>
+          <button id="clear-history-btn" class="secondary-btn" type="button">Clear history</button>
+          <span id="ai-save-status" class="status-text"></span>
+        </div>
+      </section>
+    </main>
+
+    <script src="settings.js"></script>
+  </body>
+</html>

@@ -6,6 +6,7 @@
   var listen = tauri.event.listen;
   var appWindow = tauri.window.getCurrentWindow();
   var toPhysicalRects = window.WallyGeometry.toPhysicalRects;
+  var scrollbarStripRect = window.WallyGeometry.scrollbarStripRect;
   var layout = window.WallyLayout;
 
   var frame = document.getElementById('frame');
@@ -30,11 +31,19 @@
   var sideLeftBtn = document.getElementById('side-left');
   var sideRightBtn = document.getElementById('side-right');
   var sidebar = document.getElementById('sidebar');
-  var testInputWrap = document.getElementById('test-input-wrap');
-  var testInput = document.getElementById('test-input');
-  var tabPlaceholder = document.getElementById('tab-placeholder');
+  var aiPane = document.getElementById('ai-pane');
+  var phonePane = document.getElementById('phone-pane');
+  var questionInput = document.getElementById('question-input');
+  var sendBtn = document.getElementById('send-btn');
   var noticeBox = document.getElementById('notice-box');
   var hotkeyWarning = document.getElementById('hotkey-warning');
+  var aiError = document.getElementById('ai-error');
+  var streamingCard = document.getElementById('streaming-card');
+  var streamingStage = document.getElementById('streaming-stage');
+  var streamingLabel = document.getElementById('streaming-label');
+  var streamingBody = document.getElementById('streaming-body');
+  var showHistoryBtn = document.getElementById('show-history-btn');
+  var historyScroll = document.getElementById('history-scroll');
   var diagFlags = document.getElementById('diag-flags');
   var diagGeom = document.getElementById('diag-geom');
   var diagError = document.getElementById('diag-error');
@@ -47,6 +56,17 @@
     activeTab: 'ai',
     look: { mode: 'seethrough', opacityPercent: 88, textSizePercent: 100 },
     sideBar: { side: 'right', aiButtons: [], phoneButtons: [] }
+  };
+  var aiState = {
+    busy: false,
+    stage: 'idle',
+    streamingText: '',
+    streamingLabel: '',
+    error: null,
+    history: [],
+    historyCollapsed: false,
+    canRetry: false,
+    followUpCount: 0
   };
   var collapsed = false;
   var displayOpen = false;
@@ -66,14 +86,14 @@
     noticeBox.textContent = text;
     noticeBox.hidden = false;
     if (collapsed) {
-      pillTab.textContent = text.indexOf('Step 5') !== -1 ? 'Step 5' : 'Note';
+      pillTab.textContent = 'Note';
     }
     if (noticeTimer) clearTimeout(noticeTimer);
     noticeTimer = setTimeout(function () {
       noticeBox.hidden = true;
       noticeBox.textContent = '';
       pillTab.textContent = settings.activeTab === 'phone' ? 'Phone' : 'AI';
-    }, 3200);
+    }, 3000);
   }
 
   function isVisibleElement(el) {
@@ -83,18 +103,31 @@
   }
 
   function collectInteractiveRects() {
+    var dpr = window.devicePixelRatio || 1;
     if (collapsed) {
-      var pillRect = pill.getBoundingClientRect();
-      return toPhysicalRects([pillRect], window.devicePixelRatio || 1);
+      return toPhysicalRects([pill.getBoundingClientRect()], dpr);
     }
-    var nodes = document.querySelectorAll('#frame [data-interactive="true"]');
     var domRects = [];
+    var nodes = document.querySelectorAll('#frame [data-interactive="true"]');
     for (var i = 0; i < nodes.length; i++) {
       if (isVisibleElement(nodes[i])) {
         domRects.push(nodes[i].getBoundingClientRect());
       }
     }
-    return toPhysicalRects(domRects, window.devicePixelRatio || 1);
+    // Add narrow interactive scrollbar strip only when history actually overflows.
+    if (settings.activeTab === 'ai' && isVisibleElement(historyScroll)) {
+      var strip = scrollbarStripRect(
+        historyScroll.getBoundingClientRect(),
+        historyScroll.scrollHeight,
+        historyScroll.clientHeight,
+        12,
+        'right'
+      );
+      if (strip) {
+        domRects.push(strip);
+      }
+    }
+    return toPhysicalRects(domRects, dpr);
   }
 
   function pushInteractiveRects() {
@@ -140,23 +173,166 @@
     sideRightBtn.classList.toggle('active', side === 'right');
   }
 
+  function handleSideButtonClick(btnDef) {
+    if (btnDef.note) {
+      showNotice(btnDef.note);
+      return;
+    }
+    if (btnDef.id === 'see') {
+      invoke('see_screen_cmd').catch(function () {});
+    } else if (btnDef.id === 'retry') {
+      invoke('retry_ai_cmd').catch(function () {});
+    } else if (btnDef.id === 'cancel') {
+      invoke('cancel_ai_cmd').catch(function () {});
+    } else if (btnDef.id === 'clearHistory') {
+      invoke('clear_history_cmd').catch(function () {});
+    } else if (btnDef.id === 'newTopic') {
+      invoke('new_topic_cmd').catch(function () {});
+    }
+  }
+
   function renderSideBar() {
     var tab = settings.activeTab === 'phone' ? 'phone' : 'ai';
     var configured = tab === 'phone' ? settings.sideBar.phoneButtons : settings.sideBar.aiButtons;
-    var buttons = layout.resolveButtons(tab, configured, false);
+    var buttons = layout.resolveButtons(tab, configured, tab === 'ai' && aiState.busy);
     sidebar.innerHTML = '';
     for (var i = 0; i < buttons.length; i++) {
       (function (btnDef) {
         var el = document.createElement('button');
         el.type = 'button';
-        el.className = 'side-btn';
+        el.className = btnDef.id === 'cancel' ? 'side-btn side-btn-cancel' : 'side-btn';
         el.textContent = btnDef.label;
         el.addEventListener('click', function () {
-          showNotice(btnDef.note);
+          handleSideButtonClick(btnDef);
         });
         sidebar.appendChild(el);
       })(buttons[i]);
     }
+    pushInteractiveRects();
+  }
+
+  function copyViaRust(text, btnEl, defaultLabel) {
+    invoke('copy_text_cmd', { text: text })
+      .then(function () {
+        btnEl.textContent = 'Copied';
+        setTimeout(function () {
+          btnEl.textContent = defaultLabel;
+        }, 1200);
+      })
+      .catch(function (err) {
+        showNotice(String(err || 'Could not copy.'));
+      });
+  }
+
+  function renderAiState() {
+    if (aiState.error) {
+      aiError.hidden = false;
+      aiError.textContent = aiState.error;
+    } else {
+      aiError.hidden = true;
+      aiError.textContent = '';
+    }
+
+    if (aiState.busy) {
+      streamingCard.hidden = false;
+      var stageText =
+        aiState.stage === 'capturing'
+          ? 'Capturing screen…'
+          : aiState.stage === 'searching'
+          ? 'Searching web…'
+          : aiState.stage === 'streaming'
+          ? 'Answering…'
+          : 'Thinking…';
+      streamingStage.textContent = stageText;
+      streamingLabel.textContent = aiState.streamingLabel || '';
+      streamingBody.textContent = aiState.streamingText || '';
+    } else {
+      streamingCard.hidden = true;
+      streamingBody.textContent = '';
+    }
+
+    if (aiState.historyCollapsed && aiState.history.length > 0) {
+      showHistoryBtn.hidden = false;
+      showHistoryBtn.textContent = 'Show history (' + aiState.history.length + ')';
+      historyScroll.hidden = true;
+    } else {
+      showHistoryBtn.hidden = true;
+      historyScroll.hidden = false;
+    }
+
+    historyScroll.innerHTML = '';
+    if (!aiState.historyCollapsed) {
+      for (var i = 0; i < aiState.history.length; i++) {
+        (function (item) {
+          var card = document.createElement('div');
+          card.className = 'answer-card';
+
+          var head = document.createElement('div');
+          head.className = 'card-head';
+
+          var tags = Array.isArray(item.tags) ? item.tags : [];
+          for (var t = 0; t < tags.length; t++) {
+            var tagEl = document.createElement('span');
+            tagEl.className = 'card-tag';
+            tagEl.textContent = tags[t];
+            head.appendChild(tagEl);
+          }
+
+          var promptEl = document.createElement('span');
+          promptEl.className = 'card-prompt';
+          promptEl.textContent = item.promptLabel || '';
+          head.appendChild(promptEl);
+
+          var copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'copy-btn';
+          copyBtn.setAttribute('data-interactive', 'true');
+          copyBtn.textContent = 'Copy';
+          copyBtn.addEventListener('click', function () {
+            copyViaRust(item.answer || '', copyBtn, 'Copy');
+          });
+          head.appendChild(copyBtn);
+          card.appendChild(head);
+
+          var bodyEl = document.createElement('div');
+          bodyEl.className = 'card-body';
+          bodyEl.textContent = item.answer || '';
+          card.appendChild(bodyEl);
+
+          var sources = Array.isArray(item.sources) ? item.sources : [];
+          if (sources.length > 0) {
+            var srcList = document.createElement('div');
+            srcList.className = 'sources-list';
+            for (var s = 0; s < sources.length; s++) {
+              (function (url) {
+                var row = document.createElement('div');
+                row.className = 'source-row';
+                var addr = document.createElement('span');
+                addr.className = 'source-url';
+                addr.textContent = url;
+                row.appendChild(addr);
+
+                var copyLinkBtn = document.createElement('button');
+                copyLinkBtn.type = 'button';
+                copyLinkBtn.className = 'copy-btn';
+                copyLinkBtn.setAttribute('data-interactive', 'true');
+                copyLinkBtn.textContent = 'Copy link';
+                copyLinkBtn.addEventListener('click', function () {
+                  copyViaRust(url, copyLinkBtn, 'Copy link');
+                });
+                row.appendChild(copyLinkBtn);
+                srcList.appendChild(row);
+              })(sources[s]);
+            }
+            card.appendChild(srcList);
+          }
+
+          historyScroll.appendChild(card);
+        })(aiState.history[i]);
+      }
+    }
+
+    renderSideBar();
     pushInteractiveRects();
   }
 
@@ -167,13 +343,12 @@
     pillTab.textContent = tab === 'phone' ? 'Phone' : 'AI';
     tabPhoneBtn.classList.toggle('active', tab === 'phone');
     tabAiBtn.classList.toggle('active', tab === 'ai');
-    testInputWrap.hidden = tab !== 'ai';
-    tabPlaceholder.textContent = tab === 'phone' ? 'Phone click-through area' : 'AI click-through area';
+    aiPane.hidden = tab !== 'ai';
+    phonePane.hidden = tab !== 'phone';
     if (collapsed) {
       setDisplayPanelOpen(false);
     }
-    renderSideBar();
-    pushInteractiveRects();
+    renderAiState();
   }
 
   function saveLook() {
@@ -184,7 +359,6 @@
       .catch(function () {});
   }
 
-  // Hover expand/shrink for the top bar only (side bar never shrinks)
   topbar.addEventListener('mouseenter', function () {
     hoverTopBar = true;
     syncTopBarExpanded();
@@ -194,21 +368,16 @@
     syncTopBarExpanded();
   });
 
-  // Drag window by top bar main row (ignoring interactive buttons)
   dragRow.addEventListener('mousedown', function (e) {
-    if (e.button !== 0) return;
-    if (e.target.closest('button, input')) return;
+    if (e.button !== 0 || e.target.closest('button, input')) return;
     appWindow.startDragging().catch(function () {});
   });
 
-  // Drag collapsed pill anywhere on the pill except buttons
   pill.addEventListener('mousedown', function (e) {
-    if (e.button !== 0) return;
-    if (e.target.closest('button')) return;
+    if (e.button !== 0 || e.target.closest('button')) return;
     appWindow.startDragging().catch(function () {});
   });
 
-  // Tabs
   tabPhoneBtn.addEventListener('click', function () {
     setDisplayPanelOpen(false);
     if (settings.activeTab === 'phone') return;
@@ -225,7 +394,6 @@
     invoke('switch_tab_cmd', { tab: 'ai' }).catch(function () {});
   });
 
-  // Top bar actions
   lookToggleBtn.addEventListener('click', function () {
     settings.look.mode = settings.look.mode === 'solid' ? 'seethrough' : 'solid';
     applyLook();
@@ -250,7 +418,7 @@
 
   settingsBtn.addEventListener('click', function () {
     setDisplayPanelOpen(false);
-    showNotice('Settings arrives in Step 5.');
+    invoke('toggle_settings_cmd').catch(function () {});
   });
 
   hideBtn.addEventListener('click', function () {
@@ -266,7 +434,10 @@
     invoke('panic_cmd').catch(function () {});
   });
 
-  // Display panel controls
+  showHistoryBtn.addEventListener('click', function () {
+    invoke('show_history_cmd').catch(function () {});
+  });
+
   modeSeethroughBtn.addEventListener('click', function () {
     settings.look.mode = 'seethrough';
     applyLook();
@@ -306,27 +477,22 @@
     invoke('set_side_bar_side_cmd', { side: 'right' }).catch(function () {});
   });
 
-  // Resize from all 8 edges and corners
   var resizeHandles = document.querySelectorAll('[data-resize]');
   for (var i = 0; i < resizeHandles.length; i++) {
     resizeHandles[i].addEventListener('mousedown', function (e) {
       if (e.button !== 0 || collapsed) return;
       var dir = e.currentTarget.getAttribute('data-resize');
-      if (dir) {
-        appWindow.startResizeDragging(dir).catch(function () {});
-      }
+      if (dir) appWindow.startResizeDragging(dir).catch(function () {});
     });
   }
 
-  // Temporary test text box on AI tab (removed in Step 2)
+  // Question box focus & send flow (single-line)
   function startTextInput() {
     if (textInputActive) return;
     textInputActive = true;
     invoke('begin_text_input_cmd')
       .then(function () {
-        if (textInputActive) {
-          testInput.focus();
-        }
+        if (textInputActive) questionInput.focus();
       })
       .catch(function () {
         textInputActive = false;
@@ -339,16 +505,37 @@
     invoke('end_text_input_cmd', { restoreFocus: !!restoreFocus }).catch(function () {});
   }
 
-  testInput.addEventListener('mousedown', function (e) {
+  function submitQuestion() {
+    var q = (questionInput.value || '').trim();
+    if (textInputActive) {
+      endingByKey = true;
+      questionInput.blur();
+      stopTextInput(true);
+      setTimeout(function () {
+        endingByKey = false;
+      }, 0);
+    }
+    if (!q) {
+      showNotice('Type a question first.');
+      return;
+    }
+    questionInput.value = '';
+    invoke('ask_question_cmd', { question: q }).catch(function () {});
+  }
+
+  questionInput.addEventListener('mousedown', function (e) {
     if (e.button !== 0) return;
     startTextInput();
   });
 
-  testInput.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' || e.key === 'Escape') {
+  questionInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitQuestion();
+    } else if (e.key === 'Escape') {
       e.preventDefault();
       endingByKey = true;
-      testInput.blur();
+      questionInput.blur();
       stopTextInput(true);
       setTimeout(function () {
         endingByKey = false;
@@ -356,24 +543,26 @@
     }
   });
 
-  testInput.addEventListener('blur', function () {
+  sendBtn.addEventListener('click', function () {
+    submitQuestion();
+  });
+
+  questionInput.addEventListener('blur', function () {
     if (endingByKey) return;
     stopTextInput(false);
   });
 
   window.addEventListener('blur', function () {
     if (endingByKey) return;
-    if (document.activeElement === testInput) {
-      testInput.blur();
-    }
+    if (document.activeElement === questionInput) questionInput.blur();
     stopTextInput(false);
   });
 
   listen('text_input_ended', function () {
     textInputActive = false;
-    if (document.activeElement === testInput) {
+    if (document.activeElement === questionInput) {
       endingByKey = true;
-      testInput.blur();
+      questionInput.blur();
       setTimeout(function () {
         endingByKey = false;
       }, 0);
@@ -387,6 +576,22 @@
     applyShellState();
   }).catch(function () {});
 
+  listen('settings_changed', function (event) {
+    if (event.payload) {
+      settings = event.payload;
+      applyLook();
+      applySideBarSide();
+      applyShellState();
+    }
+  }).catch(function () {});
+
+  listen('ai_state', function (event) {
+    if (event.payload) {
+      aiState = event.payload;
+      renderAiState();
+    }
+  }).catch(function () {});
+
   listen('notice', function (event) {
     var payload = event.payload || {};
     if (payload.text) showNotice(payload.text);
@@ -397,10 +602,10 @@
     hoverTopBar = false;
     syncTopBarExpanded();
     showNotice('');
-    testInput.value = '';
-    if (document.activeElement === testInput) {
+    questionInput.value = '';
+    if (document.activeElement === questionInput) {
       endingByKey = true;
-      testInput.blur();
+      questionInput.blur();
       setTimeout(function () {
         endingByKey = false;
       }, 0);
@@ -441,12 +646,15 @@
     renderDiag(event.payload);
   }).catch(function () {});
 
+  historyScroll.addEventListener('scroll', pushInteractiveRects);
+
   var resizeObserver = new ResizeObserver(function () {
     pushInteractiveRects();
   });
   resizeObserver.observe(document.documentElement);
   resizeObserver.observe(topbar);
   resizeObserver.observe(sidebar);
+  resizeObserver.observe(historyScroll);
 
   window.addEventListener('resize', pushInteractiveRects);
   window.addEventListener('load', function () {
@@ -462,6 +670,14 @@
         applySideBarSide();
         applyShellState();
       });
+    invoke('get_ai_state')
+      .then(function (st) {
+        if (st) {
+          aiState = st;
+          renderAiState();
+        }
+      })
+      .catch(function () {});
     invoke('get_hotkey_warning')
       .then(function (w) {
         if (w) {

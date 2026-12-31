@@ -4,10 +4,10 @@
 //! - Right-click opens the standard Windows menu (`Show`, `Settings`, `Quit`).
 //!   Per `SPEC.md`, this Windows menu is the one exception that may appear in a screen share.
 
-use crate::overlay::{restore_from_tray, OVERLAY_LABEL};
+use crate::overlay::{open_settings_window, restore_from_tray};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
 
 const MENU_SHOW: &str = "tray-show";
 const MENU_SETTINGS: &str = "tray-settings";
@@ -26,14 +26,8 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), tauri::Error> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_SHOW => restore_from_tray(app),
             MENU_SETTINGS => {
-                // If Wally is hidden, show it first (without stealing focus), then show the note.
-                restore_from_tray(app);
-                if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
-                    let _ = window.emit(
-                        "notice",
-                        serde_json::json!({ "text": "Settings arrives in Step 5." }),
-                    );
-                }
+                // Open the real Settings window (hidden from capture, focusable).
+                open_settings_window(app);
             }
             MENU_QUIT => {
                 app.exit(0);

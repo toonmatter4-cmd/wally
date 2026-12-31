@@ -65,17 +65,17 @@ Cancel appears automatically while an AI request is running.
 - **Listen:** answers from the last 45 seconds (setting: 15 to 120). If Meeting is off, say so.
 - **See:** captures the whole monitor under the mouse cursor.
 - **See phone:** sends the current phone picture (the frozen one if frozen) to the vision model, then switches to the AI tab. If no phone is connected, say so.
-- **Question box:** clicking it takes focus. Send or Esc returns focus to the previous app; clicking another window leaves focus there and only turns no-focus back on.
+- **Question box:** single-line. Clicking it takes focus. Send or Enter sends and returns focus to the previous app; Esc returns focus; clicking another window leaves focus there and only turns no-focus back on.
 - **Retry**, **Cancel**.
 - **Follow-ups:** off by default. When enabled in Settings, include the last 3 questions and answers; **New topic** and Panic reset this.
-- **History:** scrollable, each answer has Copy. Memory only. Cleared by Quit or Clear history.
-- From Tally: web search (Auto / Always / Never) with sources, "Heard" line, Groq with optional Gemini fallback, multiple keys, model picker, clear error messages.
+- **History:** scrollable, each answer has Copy (uses Windows clipboard from Rust and never takes focus). Memory only. Cleared by Quit or Clear history.
+- From Tally: web search (Auto / Always / Never) with sources shown as addresses with a Copy link button (never opens a browser), "Heard" line, Groq with optional Gemini fallback, multiple keys, model picker, clear error messages.
 - **Profiles:** add, rename, duplicate, delete and edit every field Tally has.
 
 ## 6. Panic
 Top bar button and `Ctrl+Alt+B`. It must work from every state and never wait on the network or phone.
 
-1. Hide the window and return focus if the question box had it.
+1. Hide the window, return focus if the question box had it, close Settings, and discard any unsaved text in Settings.
 2. Stop Meeting mode, stop audio capture, and wipe the buffer inside the single Panic function (proven by a test).
 3. Cancel any AI request. Discard the partial answer and ignore late results.
 4. Clear the question box, "Heard" text, Retry input and any held screenshot.
@@ -103,7 +103,9 @@ Restore from the tray. Wally comes back in the state it was in before Panic (pil
 ## 9. Build order
 0. **Prototype:** one window that resizes, is click-through outside a bar, never takes focus (except a test text box that takes focus on click, returns focus to the previous app on Enter or Esc, and leaves focus alone if you click another window), and is hidden from capture. Stop if this fails.
 1. Window shell: top bar, tabs, side bar, collapse, sliders, tray, Panic.
-2. AI tab, ported from Tally, plus question box and history.
+2. AI tab, ported from Tally, plus question box and history (split into 2A and 2B, each tested and committed separately):
+   - **2A:** small real Settings window (Groq and Gemini keys with Save & Test, editable models, Follow-ups, web search mode, active profile — no native dropdowns, hidden from capture), single-line question box, See, Retry, Cancel, history, Copy & Copy link (Windows clipboard from Rust, no focus stealing), follow-ups, and Panic for all of these (closes Settings and discards unsaved text).
+   - **2B:** Meeting, Listen, Heard, the audio buffer, and Panic wiping it.
 3. Phone tab, ported from Sally.
 4. See phone.
 5. Settings, wizard, optional hotkeys.

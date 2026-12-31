@@ -7,24 +7,20 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <!-- Expanded overlay shell -->
     <div id="frame" class="frame side-right">
-      <!-- Reserved top bar slot: fixed height so expanding NEVER shifts or covers the side bar -->
       <div class="topbar-slot">
         <header id="topbar" class="topbar" data-interactive="true">
-          <!-- Always visible shrunk row -->
           <div id="drag-row" class="topbar-row topbar-row-main">
             <div class="tabs">
               <button id="tab-phone" class="tab-btn" type="button">Phone</button>
               <button id="tab-ai" class="tab-btn active" type="button">AI</button>
             </div>
-            <span id="meeting-badge" class="meeting-badge" aria-label="Meeting status">
+            <span id="meeting-badge" class="meeting-badge">
               <span class="meeting-dot"></span>
               <span id="meeting-label">Off</span>
             </span>
             <button id="panic-btn" class="panic-btn" type="button">Panic</button>
           </div>
-          <!-- Revealed on hover over the top bar -->
           <div id="topbar-extra" class="topbar-row topbar-row-extra">
             <div class="look-split">
               <button id="look-toggle-btn" class="bar-btn" type="button">See-thru</button>
@@ -64,25 +60,47 @@
         </div>
       </div>
 
-      <!-- Body: empty click-through interior + always-visible side bar -->
       <div id="body-row" class="body-row">
         <main class="interior">
-          <!-- Temporary Step 0 test text box kept on the AI tab until Step 2 -->
-          <div id="test-input-wrap" class="test-input-wrap" data-interactive="true">
-            <input
-              id="test-input"
-              class="test-input"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="Test focus (Enter/Esc)..."
-            />
-          </div>
+          <!-- AI tab content -->
+          <div id="ai-pane" class="ai-pane">
+            <div id="question-row" class="question-row" data-interactive="true">
+              <input
+                id="question-input"
+                class="question-input"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Ask a question..."
+              />
+              <button id="send-btn" class="send-btn" type="button">Send</button>
+            </div>
 
-          <div class="interior-center">
-            <div id="tab-placeholder" class="interior-label">Click-through area</div>
             <div id="notice-box" class="notice-box" hidden></div>
             <div id="hotkey-warning" class="hotkey-warning" hidden></div>
+            <div id="ai-error" class="ai-error" hidden></div>
+
+            <!-- Live streaming answer card (text stays click-through) -->
+            <div id="streaming-card" class="answer-card streaming-card" hidden>
+              <div id="streaming-head" class="card-head">
+                <span id="streaming-stage" class="card-tag">Thinking…</span>
+                <span id="streaming-label" class="card-prompt"></span>
+              </div>
+              <div id="streaming-body" class="card-body"></div>
+            </div>
+
+            <!-- Collapsed history gate shown after Panic -->
+            <button id="show-history-btn" class="show-history-btn" data-interactive="true" type="button" hidden>
+              Show history
+            </button>
+
+            <!-- Scrollable history (body text click-through; scrollbar strip + Copy buttons interactive) -->
+            <div id="history-scroll" class="history-scroll"></div>
+          </div>
+
+          <!-- Phone tab placeholder -->
+          <div id="phone-pane" class="phone-pane" hidden>
+            <div class="interior-label">Phone mirroring arrives in Step 3</div>
           </div>
 
           <div id="diag-readout" class="diag-readout">
@@ -95,7 +113,7 @@
         <aside id="sidebar" class="sidebar" data-interactive="true"></aside>
       </div>
 
-      <!-- 8 resize edges and corners (interactive) -->
+      <!-- 8 resize edges and corners -->
       <div class="resize resize-n" data-resize="North" data-interactive="true"></div>
       <div class="resize resize-s" data-resize="South" data-interactive="true"></div>
       <div class="resize resize-w" data-resize="West" data-interactive="true"></div>
@@ -106,7 +124,6 @@
       <div class="resize resize-se" data-resize="SouthEast" data-interactive="true"></div>
     </div>
 
-    <!-- Collapsed draggable pill -->
     <div id="pill" class="pill" data-interactive="true" hidden>
       <span id="pill-tab" class="pill-tab">AI</span>
       <span class="meeting-badge pill-meeting">

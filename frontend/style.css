@@ -43,7 +43,6 @@ body {
   gap: 6px;
 }
 
-/* Fixed reserved height so expanding the top bar never shifts or covers the side bar */
 .topbar-slot {
   height: 88px;
   flex-shrink: 0;
@@ -76,7 +75,6 @@ body {
   height: 28px;
 }
 
-/* Hide extra top bar buttons when mouse is away; expand on hover or while Display panel is open */
 .topbar-row-extra {
   display: none;
   justify-content: space-between;
@@ -99,7 +97,10 @@ body {
 .bar-btn,
 .seg-btn,
 .panic-btn,
-.side-btn {
+.side-btn,
+.send-btn,
+.copy-btn,
+.show-history-btn {
   border-radius: 5px;
   border: 1px solid var(--border-color);
   background: var(--btn-bg);
@@ -129,7 +130,10 @@ body {
 .bar-btn:hover,
 .tab-btn:hover,
 .seg-btn:hover,
-.side-btn:hover {
+.side-btn:hover,
+.send-btn:hover,
+.copy-btn:hover,
+.show-history-btn:hover {
   background: var(--btn-hover);
 }
 
@@ -177,7 +181,6 @@ body {
   background: rgba(220, 38, 38, 0.65);
 }
 
-/* Display popup panel (in-page) */
 .display-panel {
   position: absolute;
   top: 92px;
@@ -232,7 +235,6 @@ body {
   accent-color: var(--accent);
 }
 
-/* Body row holds empty click-through interior + always-visible side bar */
 .body-row {
   flex: 1 1 auto;
   min-height: 0;
@@ -246,29 +248,46 @@ body {
   flex-direction: row-reverse;
 }
 
-/* Empty interior stays click-through */
 .interior {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   pointer-events: none;
-  border: 1px dashed rgba(148, 163, 184, 0.55);
+  border: 1px dashed rgba(148, 163, 184, 0.4);
   border-radius: 8px;
   padding: 6px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 6px;
+  gap: 5px;
 }
 
-.test-input-wrap {
+.ai-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.phone-pane {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.question-row {
   pointer-events: auto;
-  width: 100%;
+  display: flex;
+  gap: 4px;
   flex-shrink: 0;
 }
 
-.test-input {
-  width: 100%;
+.question-input {
+  flex: 1 1 auto;
+  min-width: 0;
   height: 28px;
   padding: 0 7px;
   border-radius: 5px;
@@ -281,54 +300,172 @@ body {
   user-select: text;
 }
 
-.test-input:focus {
+.question-input:focus {
   border-color: #60a5fa;
 }
 
-.test-input::placeholder {
+.question-input::placeholder {
   color: rgba(209, 213, 219, 0.55);
 }
 
-.interior-center {
+.send-btn {
+  padding: 0 10px;
+  height: 28px;
+  background: rgba(56, 189, 248, 0.25);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #e0f2fe;
+}
+
+.show-history-btn {
+  pointer-events: auto;
+  align-self: flex-start;
+  padding: 4px 10px;
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.history-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
+  gap: 5px;
+  padding-right: 4px;
+  pointer-events: auto;
+}
+
+.history-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.history-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.55);
+  border-radius: 999px;
+}
+
+.answer-card {
+  pointer-events: none;
+  background: rgba(var(--surface-rgb), var(--surface-alpha));
+  border: 1px solid var(--border-color);
+  border-radius: 7px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.streaming-card {
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.card-head {
+  display: flex;
   align-items: center;
   gap: 5px;
-  text-align: center;
+  flex-wrap: wrap;
+}
+
+.card-tag {
+  font-size: calc(9px * var(--text-scale));
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.22);
+  color: #bae6fd;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+.card-prompt {
+  font-size: calc(10px * var(--text-scale));
+  color: rgba(203, 213, 225, 0.85);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copy-btn {
+  pointer-events: auto;
+  padding: 2px 6px;
+  font-size: calc(9.5px * var(--text-scale));
+}
+
+.card-body {
+  font-size: calc(11px * var(--text-scale));
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #f8fafc;
+}
+
+.sources-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.source-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.source-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(9.5px * var(--text-scale));
+  color: #93c5fd;
 }
 
 .interior-label {
   font-size: calc(10px * var(--text-scale));
   color: rgba(248, 250, 252, 0.8);
   background: rgba(15, 23, 42, 0.45);
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
 }
 
 .notice-box,
-.hotkey-warning {
+.hotkey-warning,
+.ai-error {
   font-size: calc(10px * var(--text-scale));
   padding: 4px 8px;
   border-radius: 6px;
   max-width: 100%;
   word-break: break-word;
+  flex-shrink: 0;
 }
 
 .notice-box {
-  background: rgba(15, 23, 42, 0.82);
+  background: rgba(15, 23, 42, 0.85);
   border: 1px solid rgba(56, 189, 248, 0.45);
   color: #e0f2fe;
 }
 
 .hotkey-warning {
-  background: rgba(120, 53, 15, 0.88);
+  background: rgba(120, 53, 15, 0.9);
   border: 1px solid rgba(251, 191, 36, 0.65);
   color: #fef3c7;
 }
 
+.ai-error {
+  background: rgba(127, 29, 29, 0.88);
+  border: 1px solid rgba(248, 113, 113, 0.65);
+  color: #fee2e2;
+}
+
 .diag-readout {
   width: 100%;
-  background: rgba(15, 23, 42, 0.62);
+  background: rgba(15, 23, 42, 0.58);
   border-radius: 6px;
   padding: 3px 6px;
   font-size: calc(9px * var(--text-scale));
@@ -336,6 +473,7 @@ body {
   color: #e2e8f0;
   text-align: center;
   word-break: break-word;
+  flex-shrink: 0;
 }
 
 .diag-error {
@@ -343,7 +481,6 @@ body {
   margin-top: 2px;
 }
 
-/* Side bar: always visible, fixed-size buttons, grows into 2 columns (up to 10 slots) */
 .sidebar {
   pointer-events: auto;
   align-self: flex-start;
@@ -369,7 +506,12 @@ body {
   text-align: center;
 }
 
-/* Collapsed pill */
+.side-btn-cancel {
+  background: rgba(245, 158, 11, 0.25);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fef3c7;
+}
+
 .pill {
   width: 100%;
   height: 100%;
@@ -394,7 +536,6 @@ body {
   margin-left: auto;
 }
 
-/* Resize edges and corners */
 .resize {
   position: absolute;
   z-index: 4;

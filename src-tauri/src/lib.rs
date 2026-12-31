@@ -1,5 +1,14 @@
+pub mod ai;
+pub mod capture;
+pub mod clipboard;
+pub mod errors;
 pub mod hit_test;
 pub mod hotkeys;
+pub mod keystore;
 pub mod overlay;
+pub mod profiles;
+pub mod prompt_builder;
+pub mod providers;
 pub mod settings_store;
 pub mod tray;
+pub mod web_routing;

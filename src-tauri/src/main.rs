@@ -1,15 +1,39 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use serde::Serialize;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio_util::sync::CancellationToken;
+use wally::ai::{AiController, AiSnapshot, LastInput};
+use wally::clipboard;
 use wally::hit_test::Rect;
 use wally::hotkeys::{self, HotkeyAction, HotkeyState};
+use wally::keystore::{mask_key_tail, KeyProvider, WinCredentialStore, MAX_SLOTS_PER_PROVIDER};
 use wally::overlay::{
-    apply_flags, apply_tab_geometry, begin_text_input, end_text_input, hide_overlay, set_collapsed,
-    spawn_hit_test, switch_tab, trigger_panic, OverlayDiag, OverlayState, OVERLAY_LABEL,
+    apply_flags, apply_tab_geometry, begin_text_input, end_text_input, harden_settings_window,
+    hide_overlay, set_collapsed, spawn_hit_test, switch_tab, toggle_settings_window, trigger_panic,
+    OverlayDiag, OverlayState, OVERLAY_LABEL, SETTINGS_LABEL,
 };
-use wally::settings_store::{default_settings_path, LookSettings, Settings, SettingsState};
+use wally::providers::CallContext;
+use wally::settings_store::{
+    default_settings_path, LookSettings, ModelSettings, Settings, SettingsState,
+};
 use wally::tray::setup_tray;
+use wally::web_routing::WebMode;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeySlotStatus {
+    provider: String,
+    slot: u8,
+    has_key: bool,
+    masked_tail: String,
+}
+
+fn emit_ai_snapshot(app: &AppHandle, snap: AiSnapshot) {
+    let _ = app.emit_to(OVERLAY_LABEL, "ai_state", snap);
+}
 
 #[tauri::command]
 fn set_interactive_rects(rects: Vec<Rect>, state: State<'_, Arc<OverlayState>>) {
@@ -29,6 +53,238 @@ fn get_settings(settings: State<'_, Arc<SettingsState>>) -> Settings {
 #[tauri::command]
 fn get_hotkey_warning(hk: State<'_, Arc<HotkeyState>>) -> Option<String> {
     hk.current_warning()
+}
+
+#[tauri::command]
+fn get_ai_state(ai: State<'_, Arc<AiController>>) -> AiSnapshot {
+    ai.snapshot()
+}
+
+#[tauri::command]
+fn get_key_statuses(ai: State<'_, Arc<AiController>>) -> Result<Vec<KeySlotStatus>, String> {
+    let mut out = Vec::new();
+    for provider in [KeyProvider::Groq, KeyProvider::Gemini] {
+        for slot in 1..=MAX_SLOTS_PER_PROVIDER {
+            let secret = ai
+                .keystore
+                .get(provider, slot)
+                .map_err(|e| e.user_message())?;
+            let (has_key, masked_tail) = match secret {
+                Some(s) => (true, mask_key_tail(&s)),
+                None => (false, String::new()),
+            };
+            out.push(KeySlotStatus {
+                provider: provider.as_str().to_string(),
+                slot,
+                has_key,
+                masked_tail,
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn save_and_test_key_cmd(
+    provider: String,
+    slot: u8,
+    secret: String,
+    ai: State<'_, Arc<AiController>>,
+) -> Result<String, String> {
+    let prov = KeyProvider::parse(&provider)
+        .ok_or_else(|| "Unknown provider (choose Groq or Gemini).".to_string())?;
+    let trimmed = secret.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("Paste an API key first.".to_string());
+    }
+    ai.keystore
+        .set(prov, slot, &trimmed)
+        .map_err(|e| e.user_message())?;
+    let Some(client) = ai.client.clone() else {
+        return Err("Saved key, but could not start HTTP client to test it.".to_string());
+    };
+    let ctx = CallContext {
+        api_key: trimmed.clone(),
+        base_url: None,
+        timeout: Duration::from_secs(12),
+        cancel: CancellationToken::new(),
+    };
+    match client.test_key(prov, &ctx).await {
+        Ok(model_count) => Ok(format!(
+            "Saved & OK ({} {}). {model_count} models reachable.",
+            prov.display_name(),
+            mask_key_tail(&trimmed)
+        )),
+        Err(err) => Err(format!(
+            "Saved ({}), but test failed: {:?}",
+            mask_key_tail(&trimmed),
+            err
+        )),
+    }
+}
+
+#[tauri::command]
+fn remove_key_cmd(
+    provider: String,
+    slot: u8,
+    ai: State<'_, Arc<AiController>>,
+) -> Result<(), String> {
+    let prov = KeyProvider::parse(&provider)
+        .ok_or_else(|| "Unknown provider (choose Groq or Gemini).".to_string())?;
+    ai.keystore.delete(prov, slot).map_err(|e| e.user_message())
+}
+
+#[tauri::command]
+fn update_ai_settings_cmd(
+    follow_ups: bool,
+    web_mode: String,
+    active_profile: String,
+    models: ModelSettings,
+    app: AppHandle,
+    settings: State<'_, Arc<SettingsState>>,
+) -> Result<Settings, String> {
+    let parsed_mode = match web_mode.trim().to_ascii_lowercase().as_str() {
+        "always" => WebMode::Always,
+        "never" => WebMode::Never,
+        _ => WebMode::Auto,
+    };
+    let saved = settings.update_and_save(|s| {
+        s.ai.follow_ups = follow_ups;
+        s.ai.active_profile = active_profile;
+        s.ai.models = models;
+        let active_name = s.ai.active_profile.clone();
+        if let Some(p) =
+            s.ai.profiles
+                .iter_mut()
+                .find(|p| p.name.eq_ignore_ascii_case(&active_name))
+        {
+            p.web.mode = parsed_mode;
+        }
+    })?;
+    let _ = app.emit("settings_changed", saved.clone());
+    Ok(saved)
+}
+
+#[tauri::command]
+fn ask_question_cmd(
+    question: String,
+    app: AppHandle,
+    ai: State<'_, Arc<AiController>>,
+    settings: State<'_, Arc<SettingsState>>,
+) -> Result<(), String> {
+    let (handle, snap) = ai.start_question(question.clone()).map_err(|e| {
+        let msg = e.user_message();
+        let _ = app.emit_to(OVERLAY_LABEL, "notice", serde_json::json!({ "text": msg }));
+        msg
+    })?;
+    emit_ai_snapshot(&app, snap);
+    let ai_cfg = settings.snapshot().ai;
+    let ctrl = Arc::clone(ai.inner());
+    let app_for_task = app.clone();
+    ai.runtime_handle().spawn(async move {
+        ctrl.execute_question(handle, question, ai_cfg, move |s| {
+            emit_ai_snapshot(&app_for_task, s);
+        })
+        .await;
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn see_screen_cmd(
+    app: AppHandle,
+    ai: State<'_, Arc<AiController>>,
+    settings: State<'_, Arc<SettingsState>>,
+) -> Result<(), String> {
+    let (handle, snap) = ai.start_see().map_err(|e| {
+        let msg = e.user_message();
+        let _ = app.emit_to(OVERLAY_LABEL, "notice", serde_json::json!({ "text": msg }));
+        msg
+    })?;
+    emit_ai_snapshot(&app, snap);
+    let ai_cfg = settings.snapshot().ai;
+    let ctrl = Arc::clone(ai.inner());
+    let app_for_task = app.clone();
+    ai.runtime_handle().spawn(async move {
+        ctrl.execute_see(handle, None, ai_cfg, move |s| {
+            emit_ai_snapshot(&app_for_task, s);
+        })
+        .await;
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn retry_ai_cmd(
+    app: AppHandle,
+    ai: State<'_, Arc<AiController>>,
+    settings: State<'_, Arc<SettingsState>>,
+) -> Result<(), String> {
+    let (handle, last, snap) = ai.start_retry().map_err(|e| {
+        let msg = e.user_message();
+        let _ = app.emit_to(OVERLAY_LABEL, "notice", serde_json::json!({ "text": msg }));
+        msg
+    })?;
+    emit_ai_snapshot(&app, snap);
+    let ai_cfg = settings.snapshot().ai;
+    let ctrl = Arc::clone(ai.inner());
+    let app_for_task = app.clone();
+    ai.runtime_handle().spawn(async move {
+        match last {
+            LastInput::Question(q) => {
+                ctrl.execute_question(handle, q, ai_cfg, move |s| {
+                    emit_ai_snapshot(&app_for_task, s);
+                })
+                .await;
+            }
+            LastInput::Screenshot(bytes) => {
+                ctrl.execute_see(handle, Some(bytes), ai_cfg, move |s| {
+                    emit_ai_snapshot(&app_for_task, s);
+                })
+                .await;
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_ai_cmd(app: AppHandle, ai: State<'_, Arc<AiController>>) {
+    let snap = ai.cancel();
+    emit_ai_snapshot(&app, snap);
+}
+
+#[tauri::command]
+fn clear_history_cmd(app: AppHandle, ai: State<'_, Arc<AiController>>) {
+    let snap = ai.clear_history();
+    emit_ai_snapshot(&app, snap);
+}
+
+#[tauri::command]
+fn new_topic_cmd(app: AppHandle, ai: State<'_, Arc<AiController>>) {
+    let snap = ai.new_topic();
+    emit_ai_snapshot(&app, snap);
+    let _ = app.emit_to(
+        OVERLAY_LABEL,
+        "notice",
+        serde_json::json!({ "text": "New topic started." }),
+    );
+}
+
+#[tauri::command]
+fn show_history_cmd(app: AppHandle, ai: State<'_, Arc<AiController>>) {
+    let snap = ai.set_history_collapsed(false);
+    emit_ai_snapshot(&app, snap);
+}
+
+#[tauri::command]
+fn copy_text_cmd(text: String) -> Result<(), String> {
+    clipboard::write_text(&text)
+}
+
+#[tauri::command]
+fn toggle_settings_cmd(app: AppHandle) {
+    toggle_settings_window(&app);
 }
 
 #[tauri::command]
@@ -108,6 +364,7 @@ fn main() {
     let initial_tab = settings.snapshot().active_tab;
     let overlay_state = Arc::new(OverlayState::new(initial_tab));
     let hk_state = Arc::new(HotkeyState::default());
+    let ai_ctrl = Arc::new(AiController::new(Arc::new(WinCredentialStore::new())));
 
     let ov_setup = Arc::clone(&overlay_state);
     let set_setup = Arc::clone(&settings);
@@ -123,14 +380,37 @@ fn main() {
                 })
                 .build(),
         )
+        .on_window_event(|window, event| {
+            if window.label() == SETTINGS_LABEL {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .manage(settings)
         .manage(overlay_state)
         .manage(hk_state)
+        .manage(ai_ctrl)
         .invoke_handler(tauri::generate_handler![
             set_interactive_rects,
             get_diag,
             get_settings,
             get_hotkey_warning,
+            get_ai_state,
+            get_key_statuses,
+            save_and_test_key_cmd,
+            remove_key_cmd,
+            update_ai_settings_cmd,
+            ask_question_cmd,
+            see_screen_cmd,
+            retry_ai_cmd,
+            cancel_ai_cmd,
+            clear_history_cmd,
+            new_topic_cmd,
+            show_history_cmd,
+            copy_text_cmd,
+            toggle_settings_cmd,
             switch_tab_cmd,
             set_collapsed_cmd,
             hide_overlay_cmd,
@@ -145,6 +425,9 @@ fn main() {
             let window = app
                 .get_webview_window(OVERLAY_LABEL)
                 .expect("overlay window missing");
+            if let Some(settings_win) = app.get_webview_window(SETTINGS_LABEL) {
+                harden_settings_window(&settings_win);
+            }
             let snap = set_setup.snapshot();
             apply_flags(&window, &ov_setup);
             apply_tab_geometry(&window, &ov_setup, snap.window_for_tab(&snap.active_tab));

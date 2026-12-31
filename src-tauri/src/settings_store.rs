@@ -3,6 +3,7 @@
 //! Never stores API keys, pairing codes, audio, images, transcripts, questions, or answers.
 
 use crate::hotkeys::DEFAULT_PANIC_HOTKEY;
+use crate::profiles::{default_profiles, sanitize_profiles, Profile};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -173,6 +174,66 @@ impl SideBarSettings {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct ModelSettings {
+    /// Active Groq production chat model (verified against Groq docs).
+    pub groq_chat: String,
+    /// Active Groq production model supporting built-in browser search.
+    pub groq_web: String,
+    /// Active Groq multimodal vision model.
+    pub groq_vision: String,
+    /// Optional Gemini fallback model ID (blank until configured in Settings).
+    pub gemini_fallback: String,
+}
+
+impl Default for ModelSettings {
+    fn default() -> Self {
+        Self {
+            groq_chat: "openai/gpt-oss-20b".to_string(),
+            groq_web: "openai/gpt-oss-120b".to_string(),
+            groq_vision: "qwen/qwen3.8-27b".to_string(),
+            gemini_fallback: String::new(),
+        }
+    }
+}
+
+impl ModelSettings {
+    pub fn sanitize(&mut self) {
+        self.groq_chat = self.groq_chat.trim().to_string();
+        self.groq_web = self.groq_web.trim().to_string();
+        self.groq_vision = self.groq_vision.trim().to_string();
+        self.gemini_fallback = self.gemini_fallback.trim().to_string();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiSettings {
+    pub follow_ups: bool,
+    pub active_profile: String,
+    pub profiles: Vec<Profile>,
+    pub models: ModelSettings,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            follow_ups: false,
+            active_profile: "Default".to_string(),
+            profiles: default_profiles(),
+            models: ModelSettings::default(),
+        }
+    }
+}
+
+impl AiSettings {
+    pub fn sanitize(&mut self) {
+        sanitize_profiles(&mut self.profiles, &mut self.active_profile);
+        self.models.sanitize();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     /// `"ai"` (default) or `"phone"`.
     pub active_tab: String,
@@ -181,6 +242,7 @@ pub struct Settings {
     pub pill_position: Point,
     pub look: LookSettings,
     pub side_bar: SideBarSettings,
+    pub ai: AiSettings,
     /// Only Panic is on by default in Wally.
     pub panic_hotkey: String,
 }
@@ -204,6 +266,7 @@ impl Default for Settings {
             pill_position: Point::default(),
             look: LookSettings::default(),
             side_bar: SideBarSettings::default(),
+            ai: AiSettings::default(),
             panic_hotkey: DEFAULT_PANIC_HOTKEY.to_string(),
         }
     }
@@ -230,6 +293,7 @@ impl Settings {
         }
         self.look.sanitize();
         self.side_bar.sanitize();
+        self.ai.sanitize();
         let trimmed = self.panic_hotkey.trim();
         self.panic_hotkey = if trimmed.is_empty() {
             DEFAULT_PANIC_HOTKEY.to_string()
@@ -379,6 +443,7 @@ mod tests {
                     .map(|b| (*b).to_string())
                     .collect(),
             },
+            ai: AiSettings::default(),
             panic_hotkey: "Ctrl+Alt+B".to_string(),
         };
         save_to(&path, &s).unwrap();
