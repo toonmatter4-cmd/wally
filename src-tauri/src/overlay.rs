@@ -1,29 +1,37 @@
-//! Overlay window management for Step 0 prototype.
+//! Overlay window management for Step 1 shell.
 //!
-//! Sets `WDA_EXCLUDEFROMCAPTURE`, `WS_EX_TOOLWINDOW` (no taskbar / Alt+Tab), `WS_EX_NOACTIVATE`
-//! (never takes focus), and always-on-top. Runs the supervised click-through loop adapted from
-//! Tally and Sally, and re-applies window styles after every click-through toggle.
+//! Sets and verifies `WDA_EXCLUDEFROMCAPTURE` (affinity == 17), `WS_EX_TOOLWINDOW` (no taskbar /
+//! Alt+Tab), `WS_EX_NOACTIVATE` (never takes focus), and always-on-top. Uses `SW_SHOWNOACTIVATE`
+//! when restoring Wally from tray/hide/expand so showing never takes focus, and re-applies and
+//! verifies styles every time.
 //!
-//! While the test text box holds focus, `WS_EX_NOACTIVATE` is temporarily cleared so the user can
-//! type, while `WS_EX_TOOLWINDOW` is STILL re-applied after every click-through toggle so Wally
-//! stays out of Alt+Tab. Pressing Enter or Esc returns focus to the previous app; clicking another
-//! window leaves focus there and only turns `WS_EX_NOACTIVATE` back on.
+//! While the temporary test text box on the AI tab holds focus, `WS_EX_NOACTIVATE` is cleared so
+//! typing works, while `WS_EX_TOOLWINDOW` is STILL re-applied after every click-through toggle.
 
 use crate::hit_test::{decide_interactive, has_see_through_gap, Rect};
+use crate::settings_store::{
+    SettingsState, WindowGeometry, MIN_WINDOW_H, MIN_WINDOW_W, PILL_H, PILL_W,
+};
 use serde::Serialize;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{Emitter, PhysicalPosition, WebviewWindow};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow,
+};
 
 const TICK: Duration = Duration::from_millis(25);
 const DIAG_EVERY: Duration = Duration::from_millis(200);
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(600);
+const GEOMETRY_GUARD: Duration = Duration::from_millis(250);
 const MARGIN_PX: i32 = 24;
 const AFFINITY_EXCLUDE_FROM_CAPTURE: u32 = 17;
 /// Wait briefly after `begin_text_input` before treating a different foreground window as a click
 /// away, giving Windows time to complete `SetForegroundWindow`.
 const FOCUS_GRACE_MS: u64 = 350;
+
+pub const OVERLAY_LABEL: &str = "overlay";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -39,8 +47,6 @@ pub struct TextInputState {
 }
 
 impl TextInputState {
-    /// Starts text-input mode. Saves `candidate_prev_hwnd` only when transitioning from inactive
-    /// and the handle is valid and not Wally itself.
     pub fn begin(&mut self, candidate_prev_hwnd: Option<isize>, own_hwnd: isize, now_ms: u64) {
         if !self.active {
             self.prev_hwnd = candidate_prev_hwnd.filter(|&h| h != 0 && h != own_hwnd);
@@ -50,9 +56,6 @@ impl TextInputState {
         }
     }
 
-    /// Ends text-input mode. Returns the saved previous window handle only when `restore_focus` is
-    /// true (Enter or Esc). Clicking another window passes `false`, clearing the handle and
-    /// leaving focus where the user clicked.
     pub fn end(&mut self, restore_focus: bool) -> Option<isize> {
         if !self.active {
             return None;
@@ -67,9 +70,6 @@ impl TextInputState {
         }
     }
 
-    /// Called by the 25 ms hit-test loop while text-input mode may be active.
-    /// Returns `true` when another window took foreground and Wally should silently turn
-    /// `WS_EX_NOACTIVATE` back on without restoring focus to the previous app.
     pub fn check_external_foreground(&mut self, is_own_foreground: bool, now_ms: u64) -> bool {
         if !self.active {
             return false;
@@ -87,6 +87,71 @@ impl TextInputState {
     }
 }
 
+/// Pure shell visibility / collapse / tab / Panic state (unit-testable without Tauri/Win32).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellState {
+    pub visible: bool,
+    pub collapsed: bool,
+    pub active_tab: String,
+    /// Always `false` in Step 1 (real Meeting buffering arrives in Step 2).
+    pub meeting_on: bool,
+    pub panic_count: u64,
+}
+
+impl ShellState {
+    pub fn new(active_tab: String) -> Self {
+        let tab = if active_tab == "phone" {
+            "phone".to_string()
+        } else {
+            "ai".to_string()
+        };
+        Self {
+            visible: true,
+            collapsed: false,
+            active_tab: tab,
+            meeting_on: false,
+            panic_count: 0,
+        }
+    }
+
+    pub fn hide(&mut self) {
+        self.visible = false;
+    }
+
+    /// Restores visibility while preserving `collapsed` (pill or window).
+    pub fn show(&mut self) -> bool {
+        let was_hidden = !self.visible;
+        self.visible = true;
+        was_hidden
+    }
+
+    pub fn set_collapsed(&mut self, collapsed: bool) {
+        self.collapsed = collapsed;
+    }
+
+    pub fn switch_tab(&mut self, tab: &str) -> String {
+        self.active_tab = if tab == "phone" {
+            "phone".to_string()
+        } else {
+            "ai".to_string()
+        };
+        self.active_tab.clone()
+    }
+
+    /// Single Panic state transition. Never sets `visible = true` — if Wally is already hidden,
+    /// it stays hidden. Preserves `collapsed` so tray restore brings it back as pill or window.
+    /// Resets `meeting_on` to `false` (Step 2 will also stop audio capture and wipe the buffer
+    /// inside `trigger_panic`).
+    pub fn on_panic(&mut self) -> (bool, bool) {
+        let was_visible = self.visible;
+        let was_collapsed = self.collapsed;
+        self.visible = false;
+        self.meeting_on = false;
+        self.panic_count += 1;
+        (was_visible, was_collapsed)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverlayDiag {
@@ -99,6 +164,9 @@ pub struct OverlayDiag {
     pub ignoring: bool,
     pub see_through_gap: bool,
     pub text_input_active: bool,
+    pub visible: bool,
+    pub collapsed: bool,
+    pub active_tab: String,
     pub outer_size: [u32; 2],
     pub scale_factor: f64,
     pub error: String,
@@ -108,27 +176,37 @@ pub struct OverlayState {
     pub rects: Mutex<Vec<Rect>>,
     pub diag: Mutex<OverlayDiag>,
     pub text_input: Mutex<TextInputState>,
+    pub shell: Mutex<ShellState>,
+    pub ignore_geometry_until: Mutex<Instant>,
     start_instant: Instant,
 }
 
-impl Default for OverlayState {
-    fn default() -> Self {
+impl OverlayState {
+    pub fn new(initial_tab: String) -> Self {
         Self {
             rects: Mutex::new(Vec::new()),
             diag: Mutex::new(OverlayDiag::default()),
             text_input: Mutex::new(TextInputState::default()),
+            shell: Mutex::new(ShellState::new(initial_tab)),
+            ignore_geometry_until: Mutex::new(Instant::now()),
             start_instant: Instant::now(),
         }
     }
-}
 
-impl OverlayState {
     pub fn now_ms(&self) -> u64 {
         self.start_instant.elapsed().as_millis() as u64
     }
 
     pub fn is_text_input_active(&self) -> bool {
         lock(&self.text_input).active
+    }
+
+    pub fn mark_programmatic_geometry(&self) {
+        *lock(&self.ignore_geometry_until) = Instant::now() + GEOMETRY_GUARD;
+    }
+
+    pub fn is_geometry_guarded(&self) -> bool {
+        Instant::now() < *lock(&self.ignore_geometry_until)
     }
 }
 
@@ -152,6 +230,7 @@ pub fn apply_flags(window: &WebviewWindow, state: &OverlayState) {
     refresh_diag(window, state);
 }
 
+/// Reads back and verifies real Windows style flags into `state.diag`.
 pub fn refresh_diag(window: &WebviewWindow, state: &OverlayState) {
     let outer_size = window
         .outer_size()
@@ -159,11 +238,18 @@ pub fn refresh_diag(window: &WebviewWindow, state: &OverlayState) {
         .unwrap_or([0, 0]);
     let scale_factor = window.scale_factor().unwrap_or(1.0);
     let text_active = state.is_text_input_active();
+    let (visible, collapsed, active_tab) = {
+        let sh = lock(&state.shell);
+        (sh.visible, sh.collapsed, sh.active_tab.clone())
+    };
     let style = win32::read_style(window);
     let mut d = lock(&state.diag);
     d.outer_size = outer_size;
     d.scale_factor = scale_factor;
     d.text_input_active = text_active;
+    d.visible = visible;
+    d.collapsed = collapsed;
+    d.active_tab = active_tab;
     match style {
         Ok(s) => {
             d.affinity = s.affinity;
@@ -171,6 +257,19 @@ pub fn refresh_diag(window: &WebviewWindow, state: &OverlayState) {
             d.no_activate = s.no_activate;
             d.tool_window = s.tool_window;
             d.ex_transparent = s.ex_transparent;
+            let mut warnings = Vec::new();
+            if s.affinity != AFFINITY_EXCLUDE_FROM_CAPTURE {
+                warnings.push(format!("capture affinity is {} (expected 17)", s.affinity));
+            }
+            if !s.tool_window {
+                warnings.push("WS_EX_TOOLWINDOW missing".to_string());
+            }
+            if !text_active && !s.no_activate {
+                warnings.push("WS_EX_NOACTIVATE missing".to_string());
+            }
+            if !warnings.is_empty() {
+                d.error = warnings.join("; ");
+            }
         }
         Err(e) => {
             d.protected = false;
@@ -182,24 +281,267 @@ pub fn refresh_diag(window: &WebviewWindow, state: &OverlayState) {
     }
 }
 
-pub fn place_top_right(window: &WebviewWindow) {
+/// Shows Wally WITHOUT stealing keyboard focus (`SW_SHOWNOACTIVATE`), then re-applies and
+/// verifies capture hiding, no-Alt+Tab, no-focus, and always-on-top.
+pub fn show_no_activate(window: &WebviewWindow, state: &OverlayState) {
+    let mut errors = Vec::new();
+    // Ensure non-activating and protected styles are set BEFORE showing.
+    let _ = window.set_content_protected(true);
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.set_always_on_top(true);
+    win32::harden(window, false, &mut errors);
+    win32::show_window_no_activate(window);
+    // Re-apply after showing in case Windows or tao reset any style bits.
+    let _ = window.set_content_protected(true);
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_ignore_cursor_events(false);
+    win32::harden(window, false, &mut errors);
+
+    lock(&state.shell).show();
+    lock(&state.diag).error = errors.join("; ");
+    refresh_diag(window, state);
+    let snap = lock(&state.diag).clone();
+    let _ = window.emit("diag", snap);
+}
+
+fn default_position_for(window: &WebviewWindow, width_px: u32) -> (i32, i32) {
     let Ok(Some(monitor)) = window.primary_monitor() else {
+        return (400, MARGIN_PX);
+    };
+    let area = monitor.work_area();
+    let work_w = i32::try_from(area.size.width).unwrap_or(1366);
+    let own_w = i32::try_from(width_px).unwrap_or(420);
+    let x = area.position.x + (work_w - own_w - MARGIN_PX).max(0);
+    let y = area.position.y + MARGIN_PX;
+    (x, y)
+}
+
+pub fn apply_tab_geometry(window: &WebviewWindow, state: &OverlayState, geom: &WindowGeometry) {
+    state.mark_programmatic_geometry();
+    let _ = window.set_resizable(true);
+    let _ = window.set_min_size(Some(LogicalSize::new(
+        f64::from(MIN_WINDOW_W),
+        f64::from(MIN_WINDOW_H),
+    )));
+    let w = geom.width.unwrap_or(420).max(MIN_WINDOW_W);
+    let h = geom.height.unwrap_or(480).max(MIN_WINDOW_H);
+    let _ = window.set_size(LogicalSize::new(f64::from(w), f64::from(h)));
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let fallback_w = (f64::from(w) * scale).round() as u32;
+    let (dx, dy) = default_position_for(window, fallback_w);
+    let x = geom.x.unwrap_or(dx);
+    let y = geom.y.unwrap_or(dy);
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+    win32::reapply_window_styles(window, state.is_text_input_active());
+    refresh_diag(window, state);
+}
+
+pub fn apply_pill_geometry(
+    window: &WebviewWindow,
+    state: &OverlayState,
+    px: Option<i32>,
+    py: Option<i32>,
+) {
+    state.mark_programmatic_geometry();
+    let _ = window.set_min_size(None::<LogicalSize<f64>>);
+    let _ = window.set_resizable(false);
+    let _ = window.set_size(LogicalSize::new(f64::from(PILL_W), f64::from(PILL_H)));
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let fallback_w = (f64::from(PILL_W) * scale).round() as u32;
+    let (dx, dy) = default_position_for(window, fallback_w);
+    let _ = window.set_position(PhysicalPosition::new(px.unwrap_or(dx), py.unwrap_or(dy)));
+    win32::reapply_window_styles(window, state.is_text_input_active());
+    refresh_diag(window, state);
+}
+
+/// Switches between `"ai"` and `"phone"` tabs, saving the current tab's geometry and restoring
+/// the target tab's saved geometry.
+pub fn switch_tab(
+    window: &WebviewWindow,
+    state: &OverlayState,
+    settings: &SettingsState,
+    next_tab: &str,
+) -> String {
+    let target = if next_tab == "phone" { "phone" } else { "ai" };
+    let (old_tab, was_collapsed) = {
+        let mut sh = lock(&state.shell);
+        let old = sh.active_tab.clone();
+        sh.switch_tab(target);
+        (old, sh.collapsed)
+    };
+
+    if old_tab != target && !was_collapsed {
+        save_current_window_geometry(window, settings, &old_tab);
+    }
+
+    let snap = settings.update_and_save(|s| {
+        s.active_tab = target.to_string();
+    });
+    let saved = snap.unwrap_or_else(|_| settings.snapshot());
+
+    if !was_collapsed {
+        apply_tab_geometry(window, state, saved.window_for_tab(target));
+    }
+    let _ = window.emit(
+        "shell_state",
+        serde_json::json!({
+            "activeTab": target,
+            "collapsed": was_collapsed,
+            "meetingOn": false,
+        }),
+    );
+    target.to_string()
+}
+
+pub fn set_collapsed(
+    window: &WebviewWindow,
+    state: &OverlayState,
+    settings: &SettingsState,
+    collapse: bool,
+) {
+    // End text-input mode safely if collapsing while typing.
+    if collapse && state.is_text_input_active() {
+        end_text_input(window, state, false);
+    }
+
+    let (was_collapsed, active_tab) = {
+        let mut sh = lock(&state.shell);
+        let prev = sh.collapsed;
+        sh.set_collapsed(collapse);
+        (prev, sh.active_tab.clone())
+    };
+
+    if collapse && !was_collapsed {
+        save_current_window_geometry(window, settings, &active_tab);
+        let snap = settings.snapshot();
+        apply_pill_geometry(window, state, snap.pill_position.x, snap.pill_position.y);
+    } else if !collapse && was_collapsed {
+        save_current_pill_position(window, settings);
+        let snap = settings.snapshot();
+        apply_tab_geometry(window, state, snap.window_for_tab(&active_tab));
+    }
+
+    // Re-apply and verify window flags after collapse/expand (never steals focus).
+    let mut errors = Vec::new();
+    let _ = window.set_content_protected(true);
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_skip_taskbar(true);
+    win32::harden(window, false, &mut errors);
+    if !errors.is_empty() {
+        lock(&state.diag).error = errors.join("; ");
+    }
+    refresh_diag(window, state);
+
+    let _ = window.emit(
+        "shell_state",
+        serde_json::json!({
+            "activeTab": active_tab,
+            "collapsed": collapse,
+            "meetingOn": false,
+        }),
+    );
+}
+
+pub fn hide_overlay(window: &WebviewWindow, state: &OverlayState) {
+    if state.is_text_input_active() {
+        end_text_input(window, state, false);
+    }
+    lock(&state.shell).hide();
+    let _ = window.hide();
+    refresh_diag(window, state);
+}
+
+pub fn restore_from_tray(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(OVERLAY_LABEL) else {
+        return;
+    };
+    let state = app.state::<Arc<OverlayState>>();
+    let settings = app.state::<Arc<SettingsState>>();
+    let (collapsed, active_tab) = {
+        let sh = lock(&state.shell);
+        (sh.collapsed, sh.active_tab.clone())
+    };
+    let snap = settings.snapshot();
+    if collapsed {
+        apply_pill_geometry(
+            &window,
+            state.inner(),
+            snap.pill_position.x,
+            snap.pill_position.y,
+        );
+    } else {
+        apply_tab_geometry(&window, state.inner(), snap.window_for_tab(&active_tab));
+    }
+    show_no_activate(&window, state.inner());
+    let _ = window.emit(
+        "shell_state",
+        serde_json::json!({
+            "activeTab": active_tab,
+            "collapsed": collapsed,
+            "meetingOn": false,
+        }),
+    );
+}
+
+/// Single Panic entry point (extended in Steps 2, 3, and 4).
+///
+/// Step 1 behavior:
+/// 1. If the test text box had focus, return focus to the previous app and restore `WS_EX_NOACTIVATE`.
+/// 2. Reset `meeting_on` to `false` (Step 2 will stop audio capture and wipe the buffer here).
+/// 3. Hide the window immediately. If Wally is ALREADY hidden, leave it hidden (never show it).
+/// 4. Remember whether Wally was a pill or window so tray restore brings it back the same way.
+/// 5. Emit `panic` so the UI closes any open in-page menus and clears temporary notices.
+pub fn trigger_panic(app: &AppHandle) {
+    let state = app.state::<Arc<OverlayState>>();
+    let (_was_visible, was_collapsed) = lock(&state.shell).on_panic();
+
+    if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
+        if state.is_text_input_active() {
+            end_text_input(&window, state.inner(), true);
+        } else {
+            win32::set_focus_mode_styles(&window, false);
+        }
+        let _ = window.hide();
+        refresh_diag(&window, state.inner());
+        let _ = window.emit(
+            "panic",
+            serde_json::json!({
+                "collapsed": was_collapsed,
+            }),
+        );
+    }
+}
+
+fn save_current_window_geometry(window: &WebviewWindow, settings: &SettingsState, tab: &str) {
+    let Ok(pos) = window.outer_position() else {
         return;
     };
     let Ok(size) = window.outer_size() else {
         return;
     };
-    let area = monitor.work_area();
-    let width = i32::try_from(area.size.width).unwrap_or(i32::MAX);
-    let own = i32::try_from(size.width).unwrap_or(0);
-    let x = area.position.x + width - own - MARGIN_PX;
-    let y = area.position.y + MARGIN_PX;
-    let _ = window.set_position(PhysicalPosition::new(x, y));
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let lw = (f64::from(size.width) / scale).round() as u32;
+    let lh = (f64::from(size.height) / scale).round() as u32;
+    let _ = settings.update_and_save(|s| {
+        let g = s.window_for_tab_mut(tab);
+        g.x = Some(pos.x);
+        g.y = Some(pos.y);
+        g.width = Some(lw);
+        g.height = Some(lh);
+    });
 }
 
-/// Enters text-input focus mode: saves the current foreground window (if not Wally), clears
-/// `WS_EX_NOACTIVATE` while keeping `WS_EX_TOOLWINDOW` and `WDA_EXCLUDEFROMCAPTURE`, and activates
-/// Wally so the test text box can receive keyboard input.
+fn save_current_pill_position(window: &WebviewWindow, settings: &SettingsState) {
+    let Ok(pos) = window.outer_position() else {
+        return;
+    };
+    let _ = settings.update_and_save(|s| {
+        s.pill_position.x = Some(pos.x);
+        s.pill_position.y = Some(pos.y);
+    });
+}
+
 pub fn begin_text_input(window: &WebviewWindow, state: &OverlayState) {
     let now_ms = state.now_ms();
     let (own_hwnd, fg_hwnd) = win32::foreground_and_self(window);
@@ -211,10 +553,6 @@ pub fn begin_text_input(window: &WebviewWindow, state: &OverlayState) {
     refresh_diag(window, state);
 }
 
-/// Leaves text-input focus mode: re-enables `WS_EX_NOACTIVATE` while keeping `WS_EX_TOOLWINDOW` and
-/// `WDA_EXCLUDEFROMCAPTURE`. Only returns focus to the previously active app when `restore_focus`
-/// is true (Enter or Esc). When the user clicked another window, pass `false` so focus stays
-/// where they clicked.
 pub fn end_text_input(window: &WebviewWindow, state: &OverlayState, restore_focus: bool) {
     let restore_target = {
         let mut ti = lock(&state.text_input);
@@ -227,11 +565,15 @@ pub fn end_text_input(window: &WebviewWindow, state: &OverlayState, restore_focu
     refresh_diag(window, state);
 }
 
-pub fn spawn_hit_test(window: WebviewWindow, state: Arc<OverlayState>) {
+pub fn spawn_hit_test(
+    window: WebviewWindow,
+    state: Arc<OverlayState>,
+    settings: Arc<SettingsState>,
+) {
     let _ = thread::Builder::new()
         .name("wally-hit-test".to_string())
         .spawn(move || loop {
-            let _ = catch_unwind(AssertUnwindSafe(|| hit_loop(&window, &state)));
+            let _ = catch_unwind(AssertUnwindSafe(|| hit_loop(&window, &state, &settings)));
             let _ = window.set_ignore_cursor_events(false);
             win32::reapply_window_styles(&window, state.is_text_input_active());
             {
@@ -243,16 +585,16 @@ pub fn spawn_hit_test(window: WebviewWindow, state: Arc<OverlayState>) {
         });
 }
 
-fn hit_loop(window: &WebviewWindow, state: &OverlayState) {
+fn hit_loop(window: &WebviewWindow, state: &OverlayState, settings: &SettingsState) {
     let mut interactive = true;
     let mut last_emit = Instant::now();
+    let mut last_geom: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> = None;
+    let mut dirty_since: Option<Instant> = None;
     lock(&state.diag).hit_running = true;
 
     loop {
         let started = Instant::now();
 
-        // If the user clicked another window while typing in the test box, turn WS_EX_NOACTIVATE
-        // back on and leave focus on the window they clicked.
         let lost_focus_to_other = if state.is_text_input_active() {
             let is_own_fg = win32::is_own_window_foreground(window);
             lock(&state.text_input).check_external_foreground(is_own_fg, state.now_ms())
@@ -262,6 +604,34 @@ fn hit_loop(window: &WebviewWindow, state: &OverlayState) {
         if lost_focus_to_other {
             win32::set_focus_mode_styles(window, false);
             let _ = window.emit("text_input_ended", serde_json::json!({ "restored": false }));
+        }
+
+        // Debounced save of manual drag/resize separately for AI, Phone, and collapsed pill.
+        let (is_visible, is_collapsed, active_tab) = {
+            let sh = lock(&state.shell);
+            (sh.visible, sh.collapsed, sh.active_tab.clone())
+        };
+        if is_visible && !state.is_geometry_guarded() {
+            if let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) {
+                let cur = (pos, size);
+                if last_geom.is_some() && last_geom != Some(cur) {
+                    dirty_since = Some(Instant::now());
+                }
+                last_geom = Some(cur);
+                if let Some(since) = dirty_since {
+                    if since.elapsed() >= SAVE_DEBOUNCE && !win32::left_button_down() {
+                        dirty_since = None;
+                        if is_collapsed {
+                            save_current_pill_position(window, settings);
+                        } else {
+                            save_current_window_geometry(window, settings, &active_tab);
+                        }
+                    }
+                }
+            }
+        } else {
+            last_geom = None;
+            dirty_since = None;
         }
 
         let res = (|| -> Result<bool, String> {
@@ -284,8 +654,6 @@ fn hit_loop(window: &WebviewWindow, state: &OverlayState) {
             Ok(want) => {
                 if want != interactive && window.set_ignore_cursor_events(!want).is_ok() {
                     interactive = want;
-                    // Re-apply WS_EX_TOOLWINDOW always; re-apply WS_EX_NOACTIVATE unless the
-                    // test text box currently holds focus.
                     win32::reapply_window_styles(window, state.is_text_input_active());
                 }
             }
@@ -328,8 +696,9 @@ mod win32 {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, IsChild, IsWindow,
-        SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, GWL_EXSTYLE,
-        WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE,
+        SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TRANSPARENT,
     };
 
     pub struct StyleReport {
@@ -379,9 +748,16 @@ mod win32 {
         }
     }
 
-    /// Re-applies `WS_EX_TOOLWINDOW` (always) and `WS_EX_NOACTIVATE` (only when the test text box
-    /// is not active) on the UI thread after `tao`'s `set_ignore_cursor_events`, because `tao`
-    /// overwrites `GWL_EXSTYLE` from scratch on every click-through toggle.
+    pub fn show_window_no_activate(window: &WebviewWindow) {
+        let Ok(hwnd) = window.hwnd() else {
+            return;
+        };
+        // SAFETY: `hwnd` is a live window handle owned by this process.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+
     pub fn reapply_window_styles(window: &WebviewWindow, text_input_active: bool) {
         let w = window.clone();
         let _ = window.run_on_main_thread(move || {
@@ -409,7 +785,6 @@ mod win32 {
         // SAFETY: GetForegroundWindow has no preconditions.
         let fg = unsafe { GetForegroundWindow().0 as isize };
         let candidate = if fg != 0 && fg != own {
-            // Ignore child WebView2 windows owned by our own overlay window.
             let is_own_child = window
                 .hwnd()
                 .map(|own_h| unsafe { IsChild(own_h, HWND(fg as *mut _)).as_bool() })
@@ -484,6 +859,7 @@ mod win32 {
         false
     }
     pub fn harden(_: &WebviewWindow, _: bool, _: &mut Vec<String>) {}
+    pub fn show_window_no_activate(_: &WebviewWindow) {}
     pub fn reapply_window_styles(_: &WebviewWindow, _: bool) {}
     pub fn set_focus_mode_styles(_: &WebviewWindow, _: bool) {}
     pub fn foreground_and_self(_: &WebviewWindow) -> (isize, Option<isize>) {
@@ -508,10 +884,8 @@ mod tests {
         st.begin(Some(42), 10, 100);
         assert!(st.active);
         assert_eq!(st.prev_hwnd, Some(42));
-        // Repeated begin while already active keeps original previous window.
         st.begin(Some(99), 10, 200);
         assert_eq!(st.prev_hwnd, Some(42));
-        // Enter / Esc restores previous window.
         assert_eq!(st.end(true), Some(42));
         assert!(!st.active);
         assert_eq!(st.prev_hwnd, None);
@@ -523,7 +897,6 @@ mod tests {
         st.begin(Some(10), 10, 100);
         assert_eq!(st.prev_hwnd, None);
         st.end(false);
-
         st.begin(Some(0), 10, 100);
         assert_eq!(st.prev_hwnd, None);
     }
@@ -541,13 +914,10 @@ mod tests {
     fn clicking_another_window_ends_mode_without_restoring_focus() {
         let mut st = TextInputState::default();
         st.begin(Some(42), 10, 100);
-        // Inside grace window before Wally becomes foreground: do not cancel yet.
         assert!(!st.check_external_foreground(false, 200));
         assert!(st.active);
-        // Wally acquires foreground.
         assert!(!st.check_external_foreground(true, 250));
         assert!(st.seen_own_foreground);
-        // User clicks another window: exits text-input mode and discards prev_hwnd.
         assert!(st.check_external_foreground(false, 280));
         assert!(!st.active);
         assert_eq!(st.prev_hwnd, None);
@@ -562,5 +932,47 @@ mod tests {
         assert!(st.check_external_foreground(false, 100 + FOCUS_GRACE_MS));
         assert!(!st.active);
         assert_eq!(st.prev_hwnd, None);
+    }
+
+    #[test]
+    fn panic_preserves_collapsed_state_and_never_shows_hidden_window() {
+        let mut sh = ShellState::new("ai".to_string());
+        assert!(sh.visible);
+        assert!(!sh.collapsed);
+        sh.set_collapsed(true);
+
+        // Panic while visible & collapsed.
+        let (was_vis, was_col) = sh.on_panic();
+        assert!(was_vis);
+        assert!(was_col);
+        assert!(!sh.visible);
+        assert!(sh.collapsed);
+        assert!(!sh.meeting_on);
+
+        // Panic again while already hidden must keep visible == false.
+        let (was_vis_2, was_col_2) = sh.on_panic();
+        assert!(!was_vis_2);
+        assert!(was_col_2);
+        assert!(!sh.visible);
+        assert!(sh.collapsed);
+
+        // Restore from tray brings it back in collapsed pill state.
+        assert!(sh.show());
+        assert!(sh.visible);
+        assert!(sh.collapsed);
+    }
+
+    #[test]
+    fn panic_while_expanded_restores_expanded_and_meeting_stays_off() {
+        let mut sh = ShellState::new("phone".to_string());
+        assert_eq!(sh.active_tab, "phone");
+        sh.on_panic();
+        assert!(!sh.visible);
+        assert!(!sh.collapsed);
+        assert!(!sh.meeting_on);
+        sh.show();
+        assert!(sh.visible);
+        assert!(!sh.collapsed);
+        assert_eq!(sh.active_tab, "phone");
     }
 }

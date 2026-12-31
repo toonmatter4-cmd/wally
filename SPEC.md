@@ -31,7 +31,7 @@ Source code to port from: `reference/sally` and `reference/tally`.
 - Tray icon: left-click restores Wally directly. Right-click shows the normal Windows menu (Show, Settings, Quit), which may be visible in a screen share. This is the one exception to "every popup is hidden".
 
 ## 3. Top bar, side bar, collapse
-**Top bar:** drag area, `Phone` | `AI` tabs, See-through, Collapse, Settings, Hide, Panic.
+**Top bar:** drag area, `Phone` | `AI` tabs, See-through, small `▾` Display panel button (See-through / Solid, opacity slider, text size slider, side bar left/right), Collapse, Settings, Hide, Panic.
 - Only the top bar shrinks when the mouse is away and expands on hover. The side bar stays visible. Tabs, the Meeting indicator and Panic stay visible.
 - Switching tabs never disconnects the phone or cancels an AI request.
 

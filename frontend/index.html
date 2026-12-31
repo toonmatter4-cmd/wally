@@ -7,36 +7,93 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <div id="frame" class="frame">
-      <!-- Draggable top bar + test text box (interactive) -->
-      <header id="topbar" class="topbar" data-interactive="true">
-        <div id="drag-row" class="drag-row">
-          <span class="brand">Wally</span>
-          <span id="protect-badge" class="badge badge-warn">CHECKING</span>
-          <button id="close-btn" class="close-btn" type="button">Close</button>
-        </div>
-        <div class="input-row">
-          <input
-            id="test-input"
-            class="test-input"
-            type="text"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="Click to test focus..."
-          />
-          <span class="key-hint">Enter/Esc</span>
-        </div>
-      </header>
+    <!-- Expanded overlay shell -->
+    <div id="frame" class="frame side-right">
+      <!-- Reserved top bar slot: fixed height so expanding NEVER shifts or covers the side bar -->
+      <div class="topbar-slot">
+        <header id="topbar" class="topbar" data-interactive="true">
+          <!-- Always visible shrunk row -->
+          <div id="drag-row" class="topbar-row topbar-row-main">
+            <div class="tabs">
+              <button id="tab-phone" class="tab-btn" type="button">Phone</button>
+              <button id="tab-ai" class="tab-btn active" type="button">AI</button>
+            </div>
+            <span id="meeting-badge" class="meeting-badge" aria-label="Meeting status">
+              <span class="meeting-dot"></span>
+              <span id="meeting-label">Off</span>
+            </span>
+            <button id="panic-btn" class="panic-btn" type="button">Panic</button>
+          </div>
+          <!-- Revealed on hover over the top bar -->
+          <div id="topbar-extra" class="topbar-row topbar-row-extra">
+            <div class="look-split">
+              <button id="look-toggle-btn" class="bar-btn" type="button">See-thru</button>
+              <button id="display-menu-btn" class="bar-btn caret-btn" type="button">▾</button>
+            </div>
+            <button id="collapse-btn" class="bar-btn" type="button">Collapse</button>
+            <button id="settings-btn" class="bar-btn" type="button">Settings</button>
+            <button id="hide-btn" class="bar-btn" type="button">Hide</button>
+          </div>
+        </header>
+      </div>
 
-      <!-- Empty click-through interior (NOT interactive) -->
-      <main class="interior">
-        <div class="interior-label">Click-through area</div>
-        <div id="diag-readout" class="diag-readout">
-          <div id="diag-flags" class="diag-line">Waiting for window flags...</div>
-          <div id="diag-geom" class="diag-line">--</div>
-          <div id="diag-error" class="diag-error" hidden></div>
+      <!-- Display panel popup (in-page, hidden from capture) -->
+      <div id="display-panel" class="display-panel" data-interactive="true" hidden>
+        <div class="panel-row">
+          <span class="panel-label">Mode</span>
+          <div class="segmented">
+            <button id="mode-seethrough" class="seg-btn" type="button">See-through</button>
+            <button id="mode-solid" class="seg-btn" type="button">Solid</button>
+          </div>
         </div>
-      </main>
+        <div class="panel-row">
+          <span class="panel-label">Opacity <span id="opacity-val">88%</span></span>
+          <input id="opacity-slider" type="range" min="20" max="100" step="1" value="88" />
+        </div>
+        <div class="panel-hint" id="opacity-hint" hidden>Solid mode is 100% opaque.</div>
+        <div class="panel-row">
+          <span class="panel-label">Text <span id="text-size-val">100%</span></span>
+          <input id="text-size-slider" type="range" min="85" max="135" step="5" value="100" />
+        </div>
+        <div class="panel-row">
+          <span class="panel-label">Side bar</span>
+          <div class="segmented">
+            <button id="side-left" class="seg-btn" type="button">Left</button>
+            <button id="side-right" class="seg-btn" type="button">Right</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Body: empty click-through interior + always-visible side bar -->
+      <div id="body-row" class="body-row">
+        <main class="interior">
+          <!-- Temporary Step 0 test text box kept on the AI tab until Step 2 -->
+          <div id="test-input-wrap" class="test-input-wrap" data-interactive="true">
+            <input
+              id="test-input"
+              class="test-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Test focus (Enter/Esc)..."
+            />
+          </div>
+
+          <div class="interior-center">
+            <div id="tab-placeholder" class="interior-label">Click-through area</div>
+            <div id="notice-box" class="notice-box" hidden></div>
+            <div id="hotkey-warning" class="hotkey-warning" hidden></div>
+          </div>
+
+          <div id="diag-readout" class="diag-readout">
+            <div id="diag-flags" class="diag-line">Checking window flags...</div>
+            <div id="diag-geom" class="diag-line">--</div>
+            <div id="diag-error" class="diag-error" hidden></div>
+          </div>
+        </main>
+
+        <aside id="sidebar" class="sidebar" data-interactive="true"></aside>
+      </div>
 
       <!-- 8 resize edges and corners (interactive) -->
       <div class="resize resize-n" data-resize="North" data-interactive="true"></div>
@@ -49,7 +106,19 @@
       <div class="resize resize-se" data-resize="SouthEast" data-interactive="true"></div>
     </div>
 
+    <!-- Collapsed draggable pill -->
+    <div id="pill" class="pill" data-interactive="true" hidden>
+      <span id="pill-tab" class="pill-tab">AI</span>
+      <span class="meeting-badge pill-meeting">
+        <span class="meeting-dot"></span>
+        <span>Off</span>
+      </span>
+      <button id="expand-btn" class="bar-btn" type="button">Expand</button>
+      <button id="pill-panic-btn" class="panic-btn" type="button">Panic</button>
+    </div>
+
     <script src="shared/geometry.js"></script>
+    <script src="shared/layout.js"></script>
     <script src="app.js"></script>
   </body>
 </html>
