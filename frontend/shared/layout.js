@@ -15,8 +15,8 @@
   var SIDEBAR_MAX_ROWS = 5;
 
   var AI_BUTTONS = {
-    meeting: { id: 'meeting', label: 'Meeting: Off', note: 'Meeting audio arrives in Step 2B.' },
-    listen: { id: 'listen', label: 'Listen', note: 'Listen arrives in Step 2B.' },
+    meeting: { id: 'meeting', label: 'Meeting: Off', note: '' },
+    listen: { id: 'listen', label: 'Listen', note: '' },
     see: { id: 'see', label: 'See', note: '' },
     seePhone: { id: 'seePhone', label: 'See phone', note: 'See phone arrives in Step 4.' },
     retry: { id: 'retry', label: 'Retry', note: '' },

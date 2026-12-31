@@ -7,6 +7,14 @@ use thiserror::Error;
 pub enum WallyError {
     #[error("no keys configured")]
     NoKeysConfigured,
+    #[error("meeting mode off")]
+    MeetingModeOff,
+    #[error("nothing heard recently")]
+    NothingHeardRecently,
+    #[error("empty transcript")]
+    EmptyTranscript,
+    #[error("listen needs a Groq key")]
+    ListenNeedsGroqKey,
     #[error("no key available for {task}")]
     NoKeyForTask { task: String },
     #[error("key in {provider} slot {slot} is invalid")]
@@ -41,6 +49,10 @@ impl WallyError {
     pub fn user_message(&self) -> String {
         match self {
             Self::NoKeysConfigured => "Add a Groq or Gemini key in Settings.".to_string(),
+            Self::MeetingModeOff => "Turn on Meeting mode first.".to_string(),
+            Self::NothingHeardRecently => "Nothing heard recently.".to_string(),
+            Self::EmptyTranscript => "Didn't catch anything.".to_string(),
+            Self::ListenNeedsGroqKey => "Listen needs a Groq key. Add one in Settings.".to_string(),
             Self::NoKeyForTask { task } => {
                 format!("No key available for {task}. Add one in Settings.")
             }

@@ -424,6 +424,64 @@ impl ProviderClient {
         Ok(count)
     }
 
+    /// Transcribes in-memory WAV bytes using Groq Whisper (`/openai/v1/audio/transcriptions`).
+    /// Never writes audio to disk and is NEVER called with Gemini.
+    pub async fn transcribe_groq(
+        &self,
+        ctx: &CallContext,
+        model: &str,
+        wav_bytes: Vec<u8>,
+    ) -> Result<String, ProviderError> {
+        let url = format!(
+            "{}/openai/v1/audio/transcriptions",
+            Self::base(KeyProvider::Groq, ctx)
+        );
+        let file_part = reqwest::multipart::Part::bytes(wav_bytes)
+            .file_name("audio.wav")
+            .mime_str("audio/wav")
+            .map_err(|_| ProviderError::MalformedResponse)?;
+        let form = reqwest::multipart::Form::new()
+            .text("model", model.to_string())
+            .text("response_format", "json")
+            .part("file", file_part);
+        let resp = await_cancellable(
+            self.client
+                .post(url)
+                .bearer_auth(&ctx.api_key)
+                .multipart(form)
+                .timeout(ctx.timeout)
+                .send(),
+            ctx,
+        )
+        .await?;
+        let status = resp.status().as_u16();
+        if status >= 300 {
+            let ra = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .map(ToString::to_string);
+            let body = await_cancellable(resp.text(), ctx)
+                .await
+                .unwrap_or_default();
+            return Err(map_http_error(
+                status,
+                ra.as_deref(),
+                &body,
+                model,
+                &ctx.api_key,
+            ));
+        }
+        let body = await_cancellable(resp.text(), ctx).await?;
+        let v: Value = serde_json::from_str(&body).map_err(|_| ProviderError::MalformedResponse)?;
+        let text = v
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        Ok(text)
+    }
+
     pub async fn chat_stream<F>(
         &self,
         provider: KeyProvider,

@@ -2,6 +2,7 @@
 //! Ported from `reference/sally/src-tauri/src/settings_store.rs`.
 //! Never stores API keys, pairing codes, audio, images, transcripts, questions, or answers.
 
+use crate::audio::loopback::{DEFAULT_BUFFER_SECS, MAX_BUFFER_SECS, MIN_BUFFER_SECS};
 use crate::hotkeys::DEFAULT_PANIC_HOTKEY;
 use crate::profiles::{default_profiles, sanitize_profiles, Profile};
 use serde::{Deserialize, Serialize};
@@ -181,6 +182,8 @@ pub struct ModelSettings {
     pub groq_web: String,
     /// Active Groq multimodal vision model.
     pub groq_vision: String,
+    /// Active Groq production speech-to-text model.
+    pub groq_stt: String,
     /// Optional Gemini fallback model ID (blank until configured in Settings).
     pub gemini_fallback: String,
 }
@@ -191,6 +194,7 @@ impl Default for ModelSettings {
             groq_chat: "openai/gpt-oss-20b".to_string(),
             groq_web: "openai/gpt-oss-120b".to_string(),
             groq_vision: "qwen/qwen3.8-27b".to_string(),
+            groq_stt: "whisper-large-v3-turbo".to_string(),
             gemini_fallback: String::new(),
         }
     }
@@ -201,6 +205,7 @@ impl ModelSettings {
         self.groq_chat = self.groq_chat.trim().to_string();
         self.groq_web = self.groq_web.trim().to_string();
         self.groq_vision = self.groq_vision.trim().to_string();
+        self.groq_stt = self.groq_stt.trim().to_string();
         self.gemini_fallback = self.gemini_fallback.trim().to_string();
     }
 }
@@ -209,6 +214,8 @@ impl ModelSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct AiSettings {
     pub follow_ups: bool,
+    /// Rolling system audio buffer length for Listen (`15..=120` s, default `45`).
+    pub listen_seconds: u32,
     pub active_profile: String,
     pub profiles: Vec<Profile>,
     pub models: ModelSettings,
@@ -218,6 +225,7 @@ impl Default for AiSettings {
     fn default() -> Self {
         Self {
             follow_ups: false,
+            listen_seconds: DEFAULT_BUFFER_SECS,
             active_profile: "Default".to_string(),
             profiles: default_profiles(),
             models: ModelSettings::default(),
@@ -227,6 +235,7 @@ impl Default for AiSettings {
 
 impl AiSettings {
     pub fn sanitize(&mut self) {
+        self.listen_seconds = self.listen_seconds.clamp(MIN_BUFFER_SECS, MAX_BUFFER_SECS);
         sanitize_profiles(&mut self.profiles, &mut self.active_profile);
         self.models.sanitize();
     }

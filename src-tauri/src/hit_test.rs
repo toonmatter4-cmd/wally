@@ -186,6 +186,29 @@ mod tests {
     }
 
     #[test]
+    fn answer_cleared_removes_scrollbar_rect() {
+        let bar = r(8.0, 8.0, 404.0, 40.0);
+        let with_scrollbar = [bar, r(397.0, 62.0, 12.0, 448.0)];
+        assert!(decide_interactive(
+            &with_scrollbar,
+            (402.0, 200.0),
+            false,
+            false
+        ));
+        let cleared = [bar];
+        assert!(!decide_interactive(&cleared, (402.0, 200.0), false, true));
+    }
+
+    #[test]
+    fn held_button_keeps_scrollbar_drag_interactive_until_release() {
+        let bar = r(8.0, 8.0, 404.0, 40.0);
+        let scrollbar = r(397.0, 62.0, 12.0, 448.0);
+        let rects = [bar, scrollbar];
+        assert!(decide_interactive(&rects, (200.0, 200.0), true, true));
+        assert!(!decide_interactive(&rects, (200.0, 200.0), false, true));
+    }
+
+    #[test]
     fn negative_cursor_coordinates_are_click_through() {
         let rects = [r(0.0, 0.0, 100.0, 100.0)];
         assert!(!decide_interactive(&rects, (-5.0, -5.0), false, false));

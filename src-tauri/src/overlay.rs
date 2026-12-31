@@ -524,28 +524,38 @@ pub fn hide_settings_window(app: &AppHandle) {
     }
 }
 
-/// Single Panic entry point (extended in Steps 2A, 2B, 3, and 4).
+/// Core Panic routine invoked directly by `trigger_panic` (the same function called by both the
+/// Panic button and the `Ctrl+Alt+B` hotkey).
 ///
-/// Step 2A behavior:
-/// 1. If the question box had focus, return focus to the previous app and restore `WS_EX_NOACTIVATE`.
-/// 2. Close the Settings window and emit `panic` so any unsaved text in Settings is discarded.
-/// 3. Cancel any active AI request, discard partial answer, reject late results, clear Retry input
-///    and held screenshot, reset follow-up context, keep completed history collapsed.
-/// 4. Reset `meeting_on` to `false` (Step 2B stops real audio capture and wipes the buffer here).
-/// 5. Hide the overlay immediately. If Wally is ALREADY hidden, leave it hidden (never show it).
-/// 6. Remember whether Wally was a pill or window so tray restore brings it back the same way.
+/// Atomically:
+/// 1. Marks overlay hidden, keeps `collapsed` (pill vs window) for tray restore, resets `meeting_on`.
+/// 2. Stops audio capture AND wipes the ring buffer directly inside this single function.
+/// 3. Cancels any active AI request, discards partial answer & late results, clears Retry,
+///    Held screenshot, Heard line, follow-up context, and collapses completed history.
+pub fn panic_core(
+    state: &OverlayState,
+    ai: &crate::ai::AiController,
+    audio: &crate::audio::loopback::AudioControl,
+) -> (bool, bool, crate::ai::AiSnapshot) {
+    let (was_visible, was_collapsed) = lock(&state.shell).on_panic();
+    audio.stop_and_wipe();
+    let ai_snap = ai.panic_reset();
+    (was_visible, was_collapsed, ai_snap)
+}
+
+/// Single Panic entry point called by the Panic button (top bar & pill) and `Ctrl+Alt+B`.
 pub fn trigger_panic(app: &AppHandle) {
     let state = app.state::<Arc<OverlayState>>();
-    let (_was_visible, was_collapsed) = lock(&state.shell).on_panic();
+    let ai = app.state::<Arc<crate::ai::AiController>>();
+    let audio = app.state::<Arc<crate::audio::loopback::AudioControl>>();
+    let (_was_visible, was_collapsed, ai_snap) =
+        panic_core(state.inner(), ai.inner(), audio.inner());
 
     // Close Settings immediately and discard any unsaved text inside it.
     if let Some(settings_win) = app.get_webview_window(SETTINGS_LABEL) {
         let _ = settings_win.emit("panic", serde_json::json!({}));
         let _ = settings_win.hide();
     }
-
-    // Cancel any active AI request, discard partial/retry/screenshot, reset follow-ups, collapse history.
-    let ai_snap = app.state::<Arc<crate::ai::AiController>>().panic_reset();
 
     if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
         if state.is_text_input_active() {
@@ -555,6 +565,7 @@ pub fn trigger_panic(app: &AppHandle) {
         }
         let _ = window.hide();
         refresh_diag(&window, state.inner());
+        let _ = window.emit("meeting_status", audio.status());
         let _ = window.emit("ai_state", ai_snap);
         let _ = window.emit(
             "panic",
@@ -1048,5 +1059,36 @@ mod tests {
         assert!(sh.visible);
         assert!(!sh.collapsed);
         assert_eq!(sh.active_tab, "phone");
+    }
+
+    #[test]
+    fn panic_core_wipes_audio_buffer_and_stops_capture() {
+        let ov = OverlayState::new("ai".to_string());
+        let ai = crate::ai::AiController::new(Arc::new(crate::keystore::FakeKeyStore::default()));
+        let audio = crate::audio::loopback::AudioControl::new(15);
+
+        // Turn Meeting on and buffer real non-zero audio samples.
+        let epoch = audio.enable();
+        lock(&ov.shell).meeting_on = true;
+        audio.push_if_active(epoch, &[2500i16; 8_000]).unwrap();
+        assert!(audio.is_enabled());
+        assert_eq!(audio.snapshot().len(), 8_000);
+
+        // Start a Listen request and set Heard line.
+        let (h, _) = ai.start_listen(true).unwrap();
+        ai.try_set_heard(&h, "secret spoken question".to_string());
+
+        // Call the EXACT Panic core function used by the Panic button and Ctrl+Alt+B hotkey.
+        let (was_visible, _was_collapsed, ai_snap) = panic_core(&ov, &ai, &audio);
+        assert!(was_visible);
+        assert!(!lock(&ov.shell).visible);
+        assert!(!lock(&ov.shell).meeting_on);
+        assert!(!audio.is_enabled());
+        assert!(audio.snapshot().is_empty());
+        assert!(ai_snap.current_heard.is_none());
+        assert!(!ai_snap.can_retry);
+        // Any late audio write from the old epoch is rejected.
+        assert!(audio.push_if_active(epoch, &[999i16; 100]).is_none());
+        assert!(audio.snapshot().is_empty());
     }
 }

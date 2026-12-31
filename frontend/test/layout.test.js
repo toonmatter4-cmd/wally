@@ -44,9 +44,9 @@ test('defaults match SPEC.md: 5 AI buttons and 5 Phone buttons', () => {
   assert.equal(PHONE_DEFAULT_IDS.length, 5);
 });
 
-test('unbuilt buttons give Step notes while Step 2A buttons are live and Meeting starts Off', () => {
-  assert.match(AI_BUTTONS.meeting.note, /Step 2B\./);
-  assert.match(AI_BUTTONS.listen.note, /Step 2B\./);
+test('unbuilt buttons give Step notes while Step 2A and 2B buttons are live and Meeting starts Off', () => {
+  assert.equal(AI_BUTTONS.meeting.note, '');
+  assert.equal(AI_BUTTONS.listen.note, '');
   assert.match(AI_BUTTONS.seePhone.note, /Step 4\./);
   assert.equal(AI_BUTTONS.see.note, '');
   assert.equal(AI_BUTTONS.retry.note, '');

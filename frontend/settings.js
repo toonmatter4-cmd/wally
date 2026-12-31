@@ -16,7 +16,10 @@
   var modelGroqChat = document.getElementById('model-groq-chat');
   var modelGroqWeb = document.getElementById('model-groq-web');
   var modelGroqVision = document.getElementById('model-groq-vision');
+  var modelGroqStt = document.getElementById('model-groq-stt');
   var modelGemini = document.getElementById('model-gemini');
+  var listenSecSlider = document.getElementById('listen-sec-slider');
+  var listenSecVal = document.getElementById('listen-sec-val');
   var saveAiBtn = document.getElementById('save-ai-btn');
   var newTopicBtn = document.getElementById('new-topic-btn');
   var clearHistoryBtn = document.getElementById('clear-history-btn');
@@ -206,10 +209,14 @@
           }
         }
         draftWebMode = active && active.web && active.web.mode ? active.web.mode : 'auto';
+        var listenSecs = Math.max(15, Math.min(120, s.ai.listenSeconds || 45));
+        listenSecSlider.value = String(listenSecs);
+        listenSecVal.textContent = listenSecs + 's';
         if (s.ai.models) {
           modelGroqChat.value = s.ai.models.groqChat || '';
           modelGroqWeb.value = s.ai.models.groqWeb || '';
           modelGroqVision.value = s.ai.models.groqVision || '';
+          modelGroqStt.value = s.ai.models.groqStt || 'whisper-large-v3-turbo';
           modelGemini.value = s.ai.models.geminiFallback || '';
         }
         aiSaveStatus.textContent = '';
@@ -253,18 +260,26 @@
     renderDraftControls();
   });
 
+  listenSecSlider.addEventListener('input', function () {
+    listenSecVal.textContent = listenSecSlider.value + 's';
+  });
+
   saveAiBtn.addEventListener('click', function () {
     aiSaveStatus.className = 'status-text';
     aiSaveStatus.textContent = 'Saving…';
     invoke('update_ai_settings_cmd', {
-      followUps: draftFollowUps,
-      webMode: draftWebMode,
-      activeProfile: draftActiveProfile,
-      models: {
-        groqChat: modelGroqChat.value.trim(),
-        groqWeb: modelGroqWeb.value.trim(),
-        groqVision: modelGroqVision.value.trim(),
-        geminiFallback: modelGemini.value.trim()
+      payload: {
+        followUps: draftFollowUps,
+        listenSeconds: Number(listenSecSlider.value) || 45,
+        webMode: draftWebMode,
+        activeProfile: draftActiveProfile,
+        models: {
+          groqChat: modelGroqChat.value.trim(),
+          groqWeb: modelGroqWeb.value.trim(),
+          groqVision: modelGroqVision.value.trim(),
+          groqStt: modelGroqStt.value.trim(),
+          geminiFallback: modelGemini.value.trim()
+        }
       }
     })
       .then(function () {

@@ -4,6 +4,10 @@
 //! All state writes from async tasks are guarded by `epoch` + `op_id` + `CancellationToken` so
 //! cancelled or panicked requests can never leak partial or late results onto the UI.
 
+use crate::audio::wav::{
+    encode_wav_pcm16_mono, has_enough_speech, is_whisper_hallucination, trim_silence,
+    SILENCE_RMS_THRESHOLD, TARGET_SAMPLE_RATE,
+};
 use crate::errors::WallyError;
 use crate::keystore::{KeyProvider, KeyStore, MAX_SLOTS_PER_PROVIDER};
 use crate::prompt_builder::{build_system_prompt, build_user_prompt_with_follow_ups, FollowUpTurn};
@@ -30,6 +34,7 @@ pub struct HistoryItem {
     pub id: u64,
     pub kind: String,
     pub prompt_label: String,
+    pub heard: Option<String>,
     pub answer: String,
     pub sources: Vec<String>,
     pub tags: Vec<String>,
@@ -39,6 +44,7 @@ pub struct HistoryItem {
 pub enum LastInput {
     Question(String),
     Screenshot(Vec<u8>),
+    Transcript(String),
 }
 
 struct ActiveOp {
@@ -64,6 +70,7 @@ pub struct AiSnapshot {
     pub streaming_text: String,
     pub streaming_label: String,
     pub error: Option<String>,
+    pub current_heard: Option<String>,
     pub history: Vec<HistoryItem>,
     pub history_collapsed: bool,
     pub can_retry: bool,
@@ -79,6 +86,7 @@ struct AiInner {
     streaming_text: String,
     streaming_label: String,
     error: Option<String>,
+    current_heard: Option<String>,
     last_input: Option<LastInput>,
     history: Vec<HistoryItem>,
     history_collapsed: bool,
@@ -96,6 +104,7 @@ impl Default for AiInner {
             streaming_text: String::new(),
             streaming_label: String::new(),
             error: None,
+            current_heard: None,
             last_input: None,
             history: Vec::new(),
             history_collapsed: false,
@@ -119,6 +128,7 @@ impl AiInner {
             streaming_text: self.streaming_text.clone(),
             streaming_label: self.streaming_label.clone(),
             error: self.error.clone(),
+            current_heard: self.current_heard.clone(),
             history: self.history.clone(),
             history_collapsed: self.history_collapsed,
             can_retry: self.last_input.is_some(),
@@ -236,6 +246,7 @@ impl AiController {
         s.streaming_text.clear();
         s.streaming_label.clear();
         s.error = None;
+        s.current_heard = None;
         s.last_input = None;
         s.follow_ups.clear();
         if !s.history.is_empty() {
@@ -292,12 +303,44 @@ impl AiController {
         s.stage = "capturing".to_string();
         s.streaming_text.clear();
         s.streaming_label = "Screen capture".to_string();
+        s.current_heard = None;
         s.error = None;
         let handle = OpHandle {
             op_id,
             epoch: s.epoch,
             kind: "see".to_string(),
             prompt_label: "Screen capture".to_string(),
+            token,
+        };
+        Ok((handle, s.snapshot()))
+    }
+
+    pub fn start_listen(&self, meeting_on: bool) -> Result<(OpHandle, AiSnapshot), WallyError> {
+        if !meeting_on {
+            return Err(WallyError::MeetingModeOff);
+        }
+        let mut s = lock(&self.inner);
+        if s.active.is_some() {
+            return Err(WallyError::Busy);
+        }
+        s.next_op_id += 1;
+        let op_id = s.next_op_id;
+        let token = CancellationToken::new();
+        s.active = Some(ActiveOp {
+            op_id,
+            epoch: s.epoch,
+            token: token.clone(),
+        });
+        s.stage = "transcribing".to_string();
+        s.streaming_text.clear();
+        s.streaming_label = "Meeting audio".to_string();
+        s.current_heard = None;
+        s.error = None;
+        let handle = OpHandle {
+            op_id,
+            epoch: s.epoch,
+            kind: "listen".to_string(),
+            prompt_label: "Meeting audio".to_string(),
             token,
         };
         Ok((handle, s.snapshot()))
@@ -319,13 +362,19 @@ impl AiController {
             epoch: s.epoch,
             token: token.clone(),
         });
-        let (kind, label) = match &last {
-            LastInput::Question(q) => ("ask".to_string(), q.clone()),
-            LastInput::Screenshot(_) => ("see".to_string(), "Screen capture".to_string()),
+        let (kind, label, heard) = match &last {
+            LastInput::Question(q) => ("ask".to_string(), q.clone(), None),
+            LastInput::Screenshot(_) => ("see".to_string(), "Screen capture".to_string(), None),
+            LastInput::Transcript(t) => (
+                "listen".to_string(),
+                "Meeting audio".to_string(),
+                Some(t.clone()),
+            ),
         };
         s.stage = "thinking".to_string();
         s.streaming_text.clear();
         s.streaming_label = label.clone();
+        s.current_heard = heard;
         s.error = None;
         let handle = OpHandle {
             op_id,
@@ -335,6 +384,16 @@ impl AiController {
             token,
         };
         Ok((handle, last, s.snapshot()))
+    }
+
+    pub fn try_set_heard(&self, h: &OpHandle, transcript: String) -> Option<AiSnapshot> {
+        let mut s = lock(&self.inner);
+        if !s.is_current(h) {
+            return None;
+        }
+        s.current_heard = Some(transcript.clone());
+        s.last_input = Some(LastInput::Transcript(transcript));
+        Some(s.snapshot())
     }
 
     pub fn try_set_see_image(&self, h: &OpHandle, jpeg_bytes: Vec<u8>) -> bool {
@@ -395,12 +454,14 @@ impl AiController {
         } else {
             answer_text
         };
+        let heard = s.current_heard.clone();
         s.history.insert(
             0,
             HistoryItem {
                 id,
                 kind: h.kind.clone(),
                 prompt_label: h.prompt_label.clone(),
+                heard,
                 answer: final_text.clone(),
                 sources,
                 tags,
@@ -634,15 +695,46 @@ impl AiController {
                         if let Some(snap) = self.try_clear_partial(&handle, "searching") {
                             on_emit(snap);
                         }
-                        self.run_chat_request(
-                            &ai_cfg,
-                            &handle,
-                            &web_req,
-                            &ai_cfg.models.groq_web,
-                            "web search",
-                            &on_emit,
-                        )
-                        .await
+                        let web_res = self
+                            .run_chat_request(
+                                &ai_cfg,
+                                &handle,
+                                &web_req,
+                                &ai_cfg.models.groq_web,
+                                "web search",
+                                &on_emit,
+                            )
+                            .await;
+                        match web_res {
+                            Ok(resp) => Ok(resp),
+                            Err(WallyError::Cancelled) => Err(WallyError::Cancelled),
+                            // Tally's web search fallback: if web search fails in Auto mode,
+                            // still answer without it and clearly tag it "no web".
+                            Err(_) => {
+                                if let Some(snap) = self.try_clear_partial(&handle, "thinking") {
+                                    on_emit(snap);
+                                }
+                                match self
+                                    .run_chat_request(
+                                        &ai_cfg,
+                                        &handle,
+                                        &plain_req,
+                                        &ai_cfg.models.groq_chat,
+                                        "chat",
+                                        &on_emit,
+                                    )
+                                    .await
+                                {
+                                    Ok(mut fallback) => {
+                                        fallback.executed_browser_search = false;
+                                        fallback.fallback_no_web = true;
+                                        fallback.sources.clear();
+                                        Ok(fallback)
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            }
+                        }
                     }
                     AutoOutcome::Failed(err) => Err(err),
                 }
@@ -782,6 +874,107 @@ impl AiController {
             }
         }
         AutoOutcome::Failed(last_err)
+    }
+
+    /// Transcribes in-memory system audio across **Groq keys only** (NEVER Gemini), then runs
+    /// the standard question/web-routing pipeline with `Heard` set.
+    pub async fn execute_listen<F>(
+        self: Arc<Self>,
+        handle: OpHandle,
+        samples: Vec<i16>,
+        reused_transcript: Option<String>,
+        ai_cfg: AiSettings,
+        on_emit: F,
+    ) where
+        F: Fn(AiSnapshot) + Send + Sync + 'static,
+    {
+        let transcript = match reused_transcript {
+            Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+            _ => {
+                let trimmed = trim_silence(&samples, TARGET_SAMPLE_RATE, SILENCE_RMS_THRESHOLD);
+                if !has_enough_speech(trimmed, TARGET_SAMPLE_RATE) {
+                    if let Some(snap) = self.try_fail(&handle, WallyError::NothingHeardRecently) {
+                        on_emit(snap);
+                    }
+                    return;
+                }
+                let wav = encode_wav_pcm16_mono(trimmed, TARGET_SAMPLE_RATE);
+                let groq_keys = match self.collect_candidates(KeyProvider::Groq) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        if let Some(snap) = self.try_fail(&handle, e) {
+                            on_emit(snap);
+                        }
+                        return;
+                    }
+                };
+                if groq_keys.is_empty() {
+                    if let Some(snap) = self.try_fail(&handle, WallyError::ListenNeedsGroqKey) {
+                        on_emit(snap);
+                    }
+                    return;
+                }
+                let Some(client) = &self.client else {
+                    if let Some(snap) = self.try_fail(&handle, WallyError::NetworkDown) {
+                        on_emit(snap);
+                    }
+                    return;
+                };
+                let ep = self.endpoints();
+                let stt_model = if ai_cfg.models.groq_stt.trim().is_empty() {
+                    "whisper-large-v3-turbo"
+                } else {
+                    ai_cfg.models.groq_stt.trim()
+                };
+                let mut got: Option<String> = None;
+                let mut last_err = WallyError::NetworkDown;
+                for (slot, api_key) in groq_keys {
+                    if handle.token.is_cancelled() {
+                        return;
+                    }
+                    let ctx = CallContext {
+                        api_key,
+                        base_url: ep.groq_base_url.clone(),
+                        timeout: Duration::from_secs(15),
+                        cancel: handle.token.clone(),
+                    };
+                    match client.transcribe_groq(&ctx, stt_model, wav.clone()).await {
+                        Ok(text) => {
+                            got = Some(text);
+                            break;
+                        }
+                        Err(ProviderError::Cancelled) => return,
+                        Err(err) => {
+                            last_err =
+                                err.to_wally_error(KeyProvider::Groq, slot, "stt", stt_model);
+                        }
+                    }
+                }
+                let Some(raw_text) = got else {
+                    if let Some(snap) = self.try_fail(&handle, last_err) {
+                        on_emit(snap);
+                    }
+                    return;
+                };
+                if is_whisper_hallucination(&raw_text) {
+                    if let Some(snap) = self.try_fail(&handle, WallyError::EmptyTranscript) {
+                        on_emit(snap);
+                    }
+                    return;
+                }
+                raw_text.trim().to_string()
+            }
+        };
+
+        if let Some(snap) = self.try_set_heard(&handle, transcript.clone()) {
+            on_emit(snap);
+        }
+        let prompt = format!(
+            "This is audio that was just playing on my computer (usually a meeting): \"{transcript}\". \
+             If it contains a question or request, answer the most recent one. \
+             Ignore anything that is not a question or request."
+        );
+        self.execute_question(handle, prompt, ai_cfg, on_emit).await;
     }
 
     pub async fn execute_see<F>(
@@ -1358,5 +1551,220 @@ mod tests {
         assert!(final_snap.history_collapsed);
         assert_eq!(final_snap.streaming_text, "");
         assert!(!final_snap.can_retry);
+    }
+
+    #[test]
+    fn fake_server_auto_mode_web_search_failure_falls_back_to_no_web() {
+        let ks = Arc::new(FakeKeyStore::default());
+        ks.set(KeyProvider::Groq, 1, "groq-fb").unwrap();
+        let ctrl = Arc::new(AiController::new(ks));
+        let calls = Arc::new(Mutex::new(0usize));
+        let calls_ref = Arc::clone(&calls);
+
+        let rt = ctrl.runtime_handle();
+        let url = rt.block_on(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let c = Arc::clone(&calls_ref);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 8192];
+                        let _ = sock.read(&mut buf).await;
+                        let n = {
+                            let mut g = c.lock().unwrap();
+                            *g += 1;
+                            *g
+                        };
+                        if n == 1 {
+                            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                            let _ = sock.write_all(head.as_bytes()).await;
+                            let _ = sock.write_all(groq_sse("NEEDS_WEB").as_bytes()).await;
+                            let _ = sock.write_all(b"data: [DONE]\n\n").await;
+                        } else if n == 2 {
+                            // Web search attempt fails with tool_use_failed.
+                            let body = r#"{"error":{"code":"tool_use_failed"}}"#;
+                            let resp = format!(
+                                "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                        } else {
+                            // Plain fallback succeeds!
+                            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                            let _ = sock.write_all(head.as_bytes()).await;
+                            let _ = sock
+                                .write_all(groq_sse("Fallback answer without web.").as_bytes())
+                                .await;
+                            let _ = sock.write_all(b"data: [DONE]\n\n").await;
+                        }
+                    });
+                }
+            });
+            format!("http://{addr}")
+        });
+        ctrl.set_endpoints(ProviderEndpoints {
+            groq_base_url: Some(url),
+            gemini_base_url: None,
+            first_token_timeout: Duration::from_secs(5),
+            operation_deadline: Duration::from_secs(10),
+        });
+
+        let (h, _) = ctrl.start_question("Need latest info".to_string()).unwrap();
+        rt.block_on(Arc::clone(&ctrl).execute_question(
+            h,
+            "Need latest info".to_string(),
+            ai_cfg(WebMode::Auto, ""),
+            |_| {},
+        ));
+
+        let snap = ctrl.snapshot();
+        assert_eq!(snap.error, None);
+        assert_eq!(snap.history.len(), 1);
+        assert_eq!(snap.history[0].answer, "Fallback answer without web.");
+        assert_eq!(snap.history[0].tags, vec!["no web"]);
+        assert!(snap.history[0].sources.is_empty());
+    }
+
+    #[test]
+    fn listen_rejects_meeting_off_silence_and_gemini_only_keys() {
+        let ks = Arc::new(FakeKeyStore::default());
+        ks.set(KeyProvider::Gemini, 1, "only-gemini").unwrap();
+        let ctrl = Arc::new(AiController::new(ks));
+
+        // Meeting off -> MeetingModeOff.
+        assert_eq!(
+            ctrl.start_listen(false).unwrap_err(),
+            WallyError::MeetingModeOff
+        );
+
+        // Silent buffer -> NothingHeardRecently.
+        let (h1, _) = ctrl.start_listen(true).unwrap();
+        let rt = ctrl.runtime_handle();
+        rt.block_on(Arc::clone(&ctrl).execute_listen(
+            h1,
+            vec![0i16; TARGET_SAMPLE_RATE as usize * 2],
+            None,
+            ai_cfg(WebMode::Never, "gem"),
+            |_| {},
+        ));
+        assert_eq!(
+            ctrl.snapshot().error.as_deref(),
+            Some("Nothing heard recently.")
+        );
+
+        // Loud audio with only a Gemini key -> ListenNeedsGroqKey (never sends audio to Gemini!).
+        let (h2, _) = ctrl.start_listen(true).unwrap();
+        rt.block_on(Arc::clone(&ctrl).execute_listen(
+            h2,
+            vec![4000i16; TARGET_SAMPLE_RATE as usize * 2],
+            None,
+            ai_cfg(WebMode::Never, "gem"),
+            |_| {},
+        ));
+        assert_eq!(
+            ctrl.snapshot().error.as_deref(),
+            Some("Listen needs a Groq key. Add one in Settings.")
+        );
+    }
+
+    #[test]
+    fn fake_server_listen_stt_fails_over_between_groq_keys_and_sets_heard() {
+        let ks = Arc::new(FakeKeyStore::default());
+        ks.set(KeyProvider::Groq, 1, "stt-rl").unwrap();
+        ks.set(KeyProvider::Groq, 2, "stt-ok").unwrap();
+        let ctrl = Arc::new(AiController::new(ks));
+        let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let seen_ref = Arc::clone(&seen);
+
+        let rt = ctrl.runtime_handle();
+        let url = rt.block_on(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let s = Arc::clone(&seen_ref);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 65536];
+                        let n = match sock.read(&mut buf).await {
+                            Ok(n) if n > 0 => n,
+                            _ => return,
+                        };
+                        let head_text = String::from_utf8_lossy(&buf[..n]).to_string();
+                        let first_line = head_text.lines().next().unwrap_or("").to_string();
+                        let mut auth = String::new();
+                        for line in head_text.lines() {
+                            if let Some(rest) = line
+                                .to_ascii_lowercase()
+                                .strip_prefix("authorization: bearer ")
+                            {
+                                auth = line[line.len() - rest.len()..].trim().to_string();
+                            }
+                        }
+                        s.lock().unwrap().push((first_line.clone(), auth.clone()));
+                        if first_line.contains("/audio/transcriptions") {
+                            if auth == "stt-rl" {
+                                let resp = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                                let _ = sock.write_all(resp.as_bytes()).await;
+                            } else {
+                                let body = r#"{"text":"What is our renewal date?"}"#;
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                                let _ = sock.write_all(resp.as_bytes()).await;
+                            }
+                        } else {
+                            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                            let _ = sock.write_all(head.as_bytes()).await;
+                            let _ = sock
+                                .write_all(groq_sse("March 15.").as_bytes())
+                                .await;
+                            let _ = sock.write_all(b"data: [DONE]\n\n").await;
+                        }
+                    });
+                }
+            });
+            format!("http://{addr}")
+        });
+
+        ctrl.set_endpoints(ProviderEndpoints {
+            groq_base_url: Some(url),
+            gemini_base_url: None,
+            first_token_timeout: Duration::from_secs(5),
+            operation_deadline: Duration::from_secs(10),
+        });
+
+        let (h, _) = ctrl.start_listen(true).unwrap();
+        rt.block_on(Arc::clone(&ctrl).execute_listen(
+            h,
+            vec![4000i16; TARGET_SAMPLE_RATE as usize * 2],
+            None,
+            ai_cfg(WebMode::Never, ""),
+            |_| {},
+        ));
+
+        let snap = ctrl.snapshot();
+        assert_eq!(snap.error, None);
+        assert_eq!(snap.history.len(), 1);
+        assert_eq!(
+            snap.history[0].heard.as_deref(),
+            Some("What is our renewal date?")
+        );
+        assert_eq!(snap.history[0].answer, "March 15.");
+
+        let calls = seen.lock().unwrap();
+        assert!(calls[0].0.contains("/audio/transcriptions") && calls[0].1 == "stt-rl");
+        assert!(calls[1].0.contains("/audio/transcriptions") && calls[1].1 == "stt-ok");
     }
 }

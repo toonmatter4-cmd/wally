@@ -41,6 +41,14 @@
 
         <div class="row">
           <div>
+            <div class="label">Listen length <span id="listen-sec-val">45s</span></div>
+            <div class="hint">Rolling system audio buffer (15 to 120 seconds). Shortening drops older audio immediately.</div>
+          </div>
+          <input id="listen-sec-slider" type="range" min="15" max="120" step="5" value="45" />
+        </div>
+
+        <div class="row">
+          <div>
             <div class="label">Web search mode</div>
             <div class="hint">Applies to the active profile.</div>
           </div>
@@ -71,6 +79,10 @@
           <label class="field">
             <span>Groq vision model</span>
             <input id="model-groq-vision" type="text" autocomplete="off" spellcheck="false" />
+          </label>
+          <label class="field">
+            <span>Groq STT model (Listen)</span>
+            <input id="model-groq-stt" type="text" autocomplete="off" spellcheck="false" />
           </label>
           <label class="field">
             <span>Gemini fallback model (optional)</span>

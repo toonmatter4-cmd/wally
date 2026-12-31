@@ -49,6 +49,10 @@
   var diagError = document.getElementById('diag-error');
   var pill = document.getElementById('pill');
   var pillTab = document.getElementById('pill-tab');
+  var meetingDot = document.getElementById('meeting-dot');
+  var meetingLabel = document.getElementById('meeting-label');
+  var pillMeetingDot = document.getElementById('pill-meeting-dot');
+  var pillMeetingLabel = document.getElementById('pill-meeting-label');
   var expandBtn = document.getElementById('expand-btn');
   var pillPanicBtn = document.getElementById('pill-panic-btn');
 
@@ -68,6 +72,8 @@
     canRetry: false,
     followUpCount: 0
   };
+  var meetingStatus = { state: 'off', bufferSec: 0, bufferCapSec: 45, level: 0 };
+  var expandedHeard = {};
   var collapsed = false;
   var displayOpen = false;
   var hoverTopBar = false;
@@ -178,7 +184,11 @@
       showNotice(btnDef.note);
       return;
     }
-    if (btnDef.id === 'see') {
+    if (btnDef.id === 'meeting') {
+      invoke('toggle_meeting_cmd').catch(function () {});
+    } else if (btnDef.id === 'listen') {
+      invoke('listen_cmd').catch(function () {});
+    } else if (btnDef.id === 'see') {
       invoke('see_screen_cmd').catch(function () {});
     } else if (btnDef.id === 'retry') {
       invoke('retry_ai_cmd').catch(function () {});
@@ -200,8 +210,14 @@
       (function (btnDef) {
         var el = document.createElement('button');
         el.type = 'button';
-        el.className = btnDef.id === 'cancel' ? 'side-btn side-btn-cancel' : 'side-btn';
-        el.textContent = btnDef.label;
+        var isMeetingOn = btnDef.id === 'meeting' && meetingStatus.state !== 'off';
+        el.className =
+          btnDef.id === 'cancel'
+            ? 'side-btn side-btn-cancel'
+            : isMeetingOn
+            ? 'side-btn side-btn-meeting-on'
+            : 'side-btn';
+        el.textContent = btnDef.id === 'meeting' ? (isMeetingOn ? 'Meeting: On' : 'Meeting: Off') : btnDef.label;
         el.addEventListener('click', function () {
           handleSideButtonClick(btnDef);
         });
@@ -238,6 +254,8 @@
       var stageText =
         aiState.stage === 'capturing'
           ? 'Capturing screen…'
+          : aiState.stage === 'transcribing'
+          ? 'Transcribing…'
           : aiState.stage === 'searching'
           ? 'Searching web…'
           : aiState.stage === 'streaming'
@@ -271,9 +289,15 @@
           head.className = 'card-head';
 
           var tags = Array.isArray(item.tags) ? item.tags : [];
+          var usedNoWeb = false;
           for (var t = 0; t < tags.length; t++) {
             var tagEl = document.createElement('span');
-            tagEl.className = 'card-tag';
+            if (tags[t] === 'no web') {
+              usedNoWeb = true;
+              tagEl.className = 'card-tag card-tag-warn';
+            } else {
+              tagEl.className = 'card-tag';
+            }
             tagEl.textContent = tags[t];
             head.appendChild(tagEl);
           }
@@ -293,6 +317,35 @@
           });
           head.appendChild(copyBtn);
           card.appendChild(head);
+
+          if (usedNoWeb) {
+            var noWebNote = document.createElement('div');
+            noWebNote.className = 'no-web-note';
+            noWebNote.textContent = 'Web search was not used.';
+            card.appendChild(noWebNote);
+          }
+
+          if (item.heard) {
+            var heardWrap = document.createElement('div');
+            heardWrap.className = 'heard-wrap';
+            var isOpen = !!expandedHeard[item.id];
+            var heardBtn = document.createElement('button');
+            heardBtn.type = 'button';
+            heardBtn.className = 'heard-toggle';
+            heardBtn.setAttribute('data-interactive', 'true');
+            heardBtn.textContent = isOpen ? 'Heard ▾' : 'Heard ▸';
+            var heardText = document.createElement('div');
+            heardText.className = 'heard-text';
+            heardText.textContent = item.heard;
+            heardText.hidden = !isOpen;
+            heardBtn.addEventListener('click', function () {
+              expandedHeard[item.id] = !expandedHeard[item.id];
+              renderAiState();
+            });
+            heardWrap.appendChild(heardBtn);
+            heardWrap.appendChild(heardText);
+            card.appendChild(heardWrap);
+          }
 
           var bodyEl = document.createElement('div');
           bodyEl.className = 'card-body';
@@ -597,7 +650,41 @@
     if (payload.text) showNotice(payload.text);
   }).catch(function () {});
 
+  function renderMeetingStatus() {
+    var st = meetingStatus || { state: 'off', bufferSec: 0 };
+    var dotClass = 'meeting-dot';
+    var label = 'Off';
+    if (st.state === 'capturing') {
+      dotClass = 'meeting-dot live';
+      label = 'Live ' + (st.bufferSec || 0) + 's';
+    } else if (st.state === 'starting') {
+      dotClass = 'meeting-dot starting';
+      label = 'Starting…';
+    } else if (st.state === 'recovering') {
+      dotClass = 'meeting-dot starting';
+      label = 'Reconnecting…';
+    } else if (st.state === 'device_lost') {
+      dotClass = 'meeting-dot lost';
+      label = 'Lost';
+    }
+    meetingDot.className = dotClass;
+    meetingLabel.textContent = label;
+    pillMeetingDot.className = dotClass;
+    pillMeetingLabel.textContent = label;
+    renderSideBar();
+  }
+
+  listen('meeting_status', function (event) {
+    if (event.payload) {
+      meetingStatus = event.payload;
+      renderMeetingStatus();
+    }
+  }).catch(function () {});
+
   listen('panic', function () {
+    expandedHeard = {};
+    meetingStatus = { state: 'off', bufferSec: 0, bufferCapSec: 45, level: 0 };
+    renderMeetingStatus();
     setDisplayPanelOpen(false);
     hoverTopBar = false;
     syncTopBarExpanded();
@@ -675,6 +762,14 @@
         if (st) {
           aiState = st;
           renderAiState();
+        }
+      })
+      .catch(function () {});
+    invoke('get_meeting_status')
+      .then(function (ms) {
+        if (ms) {
+          meetingStatus = ms;
+          renderMeetingStatus();
         }
       })
       .catch(function () {});

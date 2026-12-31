@@ -6,6 +6,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio_util::sync::CancellationToken;
 use wally::ai::{AiController, AiSnapshot, LastInput};
+use wally::audio::loopback::{self, AudioControl, MeetingStatus};
 use wally::clipboard;
 use wally::hit_test::Rect;
 use wally::hotkeys::{self, HotkeyAction, HotkeyState};
@@ -35,6 +36,10 @@ fn emit_ai_snapshot(app: &AppHandle, snap: AiSnapshot) {
     let _ = app.emit_to(OVERLAY_LABEL, "ai_state", snap);
 }
 
+fn emit_meeting_status(app: &AppHandle, st: MeetingStatus) {
+    let _ = app.emit_to(OVERLAY_LABEL, "meeting_status", st);
+}
+
 #[tauri::command]
 fn set_interactive_rects(rects: Vec<Rect>, state: State<'_, Arc<OverlayState>>) {
     *state.rects.lock().unwrap_or_else(|e| e.into_inner()) = rects;
@@ -58,6 +63,60 @@ fn get_hotkey_warning(hk: State<'_, Arc<HotkeyState>>) -> Option<String> {
 #[tauri::command]
 fn get_ai_state(ai: State<'_, Arc<AiController>>) -> AiSnapshot {
     ai.snapshot()
+}
+
+#[tauri::command]
+fn get_meeting_status(audio: State<'_, Arc<AudioControl>>) -> MeetingStatus {
+    audio.status()
+}
+
+#[tauri::command]
+fn toggle_meeting_cmd(
+    app: AppHandle,
+    state: State<'_, Arc<OverlayState>>,
+    audio: State<'_, Arc<AudioControl>>,
+) -> MeetingStatus {
+    let next_on = !audio.is_enabled();
+    if next_on {
+        audio.enable();
+    } else {
+        audio.stop_and_wipe();
+    }
+    state
+        .shell
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .meeting_on = next_on;
+    let st = audio.status();
+    emit_meeting_status(&app, st.clone());
+    st
+}
+
+#[tauri::command]
+fn listen_cmd(
+    app: AppHandle,
+    ai: State<'_, Arc<AiController>>,
+    audio: State<'_, Arc<AudioControl>>,
+    settings: State<'_, Arc<SettingsState>>,
+) -> Result<(), String> {
+    let meeting_on = audio.is_enabled();
+    let (handle, snap) = ai.start_listen(meeting_on).map_err(|e| {
+        let msg = e.user_message();
+        let _ = app.emit_to(OVERLAY_LABEL, "notice", serde_json::json!({ "text": msg }));
+        msg
+    })?;
+    let samples = audio.snapshot();
+    emit_ai_snapshot(&app, snap);
+    let ai_cfg = settings.snapshot().ai;
+    let ctrl = Arc::clone(ai.inner());
+    let app_for_task = app.clone();
+    ai.runtime_handle().spawn(async move {
+        ctrl.execute_listen(handle, samples, None, ai_cfg, move |s| {
+            emit_ai_snapshot(&app_for_task, s);
+        })
+        .await;
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -134,24 +193,33 @@ fn remove_key_cmd(
     ai.keystore.delete(prov, slot).map_err(|e| e.user_message())
 }
 
-#[tauri::command]
-fn update_ai_settings_cmd(
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AiSettingsPayload {
     follow_ups: bool,
+    listen_seconds: u32,
     web_mode: String,
     active_profile: String,
     models: ModelSettings,
+}
+
+#[tauri::command]
+fn update_ai_settings_cmd(
+    payload: AiSettingsPayload,
     app: AppHandle,
+    audio: State<'_, Arc<AudioControl>>,
     settings: State<'_, Arc<SettingsState>>,
 ) -> Result<Settings, String> {
-    let parsed_mode = match web_mode.trim().to_ascii_lowercase().as_str() {
+    let parsed_mode = match payload.web_mode.trim().to_ascii_lowercase().as_str() {
         "always" => WebMode::Always,
         "never" => WebMode::Never,
         _ => WebMode::Auto,
     };
     let saved = settings.update_and_save(|s| {
-        s.ai.follow_ups = follow_ups;
-        s.ai.active_profile = active_profile;
-        s.ai.models = models;
+        s.ai.follow_ups = payload.follow_ups;
+        s.ai.listen_seconds = payload.listen_seconds;
+        s.ai.active_profile = payload.active_profile;
+        s.ai.models = payload.models;
         let active_name = s.ai.active_profile.clone();
         if let Some(p) =
             s.ai.profiles
@@ -161,6 +229,8 @@ fn update_ai_settings_cmd(
             p.web.mode = parsed_mode;
         }
     })?;
+    audio.set_buffer_seconds(saved.ai.listen_seconds);
+    emit_meeting_status(&app, audio.status());
     let _ = app.emit("settings_changed", saved.clone());
     Ok(saved)
 }
@@ -239,6 +309,12 @@ fn retry_ai_cmd(
             }
             LastInput::Screenshot(bytes) => {
                 ctrl.execute_see(handle, Some(bytes), ai_cfg, move |s| {
+                    emit_ai_snapshot(&app_for_task, s);
+                })
+                .await;
+            }
+            LastInput::Transcript(t) => {
+                ctrl.execute_listen(handle, Vec::new(), Some(t), ai_cfg, move |s| {
                     emit_ai_snapshot(&app_for_task, s);
                 })
                 .await;
@@ -361,13 +437,15 @@ fn end_text_input_cmd(restore_focus: bool, app: AppHandle, state: State<'_, Arc<
 
 fn main() {
     let settings = Arc::new(SettingsState::load(default_settings_path()));
-    let initial_tab = settings.snapshot().active_tab;
-    let overlay_state = Arc::new(OverlayState::new(initial_tab));
+    let snap_init = settings.snapshot();
+    let overlay_state = Arc::new(OverlayState::new(snap_init.active_tab.clone()));
     let hk_state = Arc::new(HotkeyState::default());
     let ai_ctrl = Arc::new(AiController::new(Arc::new(WinCredentialStore::new())));
+    let audio_ctrl = Arc::new(AudioControl::new(snap_init.ai.listen_seconds));
 
     let ov_setup = Arc::clone(&overlay_state);
     let set_setup = Arc::clone(&settings);
+    let audio_setup = Arc::clone(&audio_ctrl);
 
     tauri::Builder::default()
         .plugin(
@@ -392,12 +470,16 @@ fn main() {
         .manage(overlay_state)
         .manage(hk_state)
         .manage(ai_ctrl)
+        .manage(audio_ctrl)
         .invoke_handler(tauri::generate_handler![
             set_interactive_rects,
             get_diag,
             get_settings,
             get_hotkey_warning,
             get_ai_state,
+            get_meeting_status,
+            toggle_meeting_cmd,
+            listen_cmd,
             get_key_statuses,
             save_and_test_key_cmd,
             remove_key_cmd,
@@ -433,6 +515,10 @@ fn main() {
             apply_tab_geometry(&window, &ov_setup, snap.window_for_tab(&snap.active_tab));
             let _ = hotkeys::register_panic(&handle, &snap.panic_hotkey);
             let _ = setup_tray(&handle);
+            let audio_app = handle.clone();
+            loopback::spawn(audio_setup, move |st| {
+                emit_meeting_status(&audio_app, st);
+            });
             spawn_hit_test(window, Arc::clone(&ov_setup), Arc::clone(&set_setup));
             Ok(())
         })
