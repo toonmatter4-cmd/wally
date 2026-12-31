@@ -216,4 +216,15 @@ mod tests {
         ks.delete(KeyProvider::Groq, 1).unwrap();
         assert_eq!(ks.get(KeyProvider::Groq, 1).unwrap(), None);
     }
+
+    #[test]
+    fn api_key_marker_never_appears_in_settings_json_or_errors() {
+        let marker = "gsk_UNIQUE_KEY_LEAK_MARKER_88317";
+        let json =
+            serde_json::to_string_pretty(&crate::settings_store::Settings::default()).unwrap();
+        assert!(!json.contains(marker));
+        assert!(!json.contains("apiKey"));
+        assert!(!json.contains("api_key"));
+        assert!(!scrub_secret(&format!("provider rejected {marker}"), marker).contains(marker));
+    }
 }

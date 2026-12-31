@@ -127,10 +127,30 @@ impl AiInner {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct ProviderEndpoints {
+    pub groq_base_url: Option<String>,
+    pub gemini_base_url: Option<String>,
+    pub first_token_timeout: Duration,
+    pub operation_deadline: Duration,
+}
+
+impl Default for ProviderEndpoints {
+    fn default() -> Self {
+        Self {
+            groq_base_url: None,
+            gemini_base_url: None,
+            first_token_timeout: FIRST_TOKEN_TIMEOUT,
+            operation_deadline: OPERATION_DEADLINE,
+        }
+    }
+}
+
 pub struct AiController {
     inner: Mutex<AiInner>,
     pub keystore: Arc<dyn KeyStore>,
     pub client: Option<ProviderClient>,
+    pub endpoints: Mutex<ProviderEndpoints>,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -145,8 +165,18 @@ impl AiController {
             inner: Mutex::new(AiInner::default()),
             keystore,
             client: ProviderClient::new().ok(),
+            endpoints: Mutex::new(ProviderEndpoints::default()),
             runtime,
         }
+    }
+
+    pub fn endpoints(&self) -> ProviderEndpoints {
+        lock(&self.endpoints).clone()
+    }
+
+    #[cfg(test)]
+    pub fn set_endpoints(&self, ep: ProviderEndpoints) {
+        *lock(&self.endpoints) = ep;
     }
 
     pub fn runtime_handle(&self) -> tokio::runtime::Handle {
@@ -450,7 +480,8 @@ impl AiController {
         let Some(client) = &self.client else {
             return Err(WallyError::NetworkDown);
         };
-        let deadline = tokio::time::Instant::now() + OPERATION_DEADLINE;
+        let ep = self.endpoints();
+        let deadline = tokio::time::Instant::now() + ep.operation_deadline;
         let groq_keys = self.collect_candidates(KeyProvider::Groq)?;
         let gemini_keys = self.collect_candidates(KeyProvider::Gemini)?;
         let gemini_model = ai_cfg.models.gemini_fallback.trim();
@@ -488,13 +519,17 @@ impl AiController {
                 return Err(WallyError::Cancelled);
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining < Duration::from_secs(2) {
+            if remaining.is_zero() {
                 return Err(WallyError::TimedOut);
             }
+            let base_url = match provider {
+                KeyProvider::Groq => ep.groq_base_url.clone(),
+                KeyProvider::Gemini => ep.gemini_base_url.clone(),
+            };
             let ctx = CallContext {
                 api_key,
-                base_url: None,
-                timeout: FIRST_TOKEN_TIMEOUT.min(remaining),
+                base_url,
+                timeout: ep.first_token_timeout.min(remaining),
                 cancel: handle.token.clone(),
             };
             let mut req = base_req.clone();
@@ -650,6 +685,8 @@ impl AiController {
         let Some(client) = &self.client else {
             return AutoOutcome::Failed(WallyError::NetworkDown);
         };
+        let ep = self.endpoints();
+        let deadline = tokio::time::Instant::now() + ep.operation_deadline;
         let groq_keys = match self.collect_candidates(KeyProvider::Groq) {
             Ok(k) => k,
             Err(e) => return AutoOutcome::Failed(e),
@@ -658,46 +695,65 @@ impl AiController {
             Ok(k) => k,
             Err(e) => return AutoOutcome::Failed(e),
         };
-        let Some((provider, slot, api_key, model)) = groq_keys
-            .into_iter()
-            .next()
-            .filter(|_| !ai_cfg.models.groq_chat.trim().is_empty())
-            .map(|(s, k)| {
-                (
-                    KeyProvider::Groq,
-                    s,
-                    k,
-                    ai_cfg.models.groq_chat.trim().to_string(),
-                )
-            })
-            .or_else(|| {
-                let gem_m = ai_cfg.models.gemini_fallback.trim();
-                if gem_m.is_empty() {
-                    None
-                } else {
-                    gemini_keys
-                        .into_iter()
-                        .next()
-                        .map(|(s, k)| (KeyProvider::Gemini, s, k, gem_m.to_string()))
-                }
-            })
-        else {
-            return AutoOutcome::Failed(WallyError::NoKeysConfigured);
-        };
 
-        let ctx = CallContext {
-            api_key,
-            base_url: None,
-            timeout: FIRST_TOKEN_TIMEOUT,
-            cancel: handle.token.clone(),
-        };
-        let mut req = auto_req.clone();
-        req.model = model.clone();
-        let mut detector = NeedsWebDetector::new();
-        let mut escalated = false;
-        let res = client
-            .chat_stream(provider, &ctx, &req, |delta| match detector.feed(delta) {
-                MarkerDecision::Hold => {}
+        let mut plan: Vec<(KeyProvider, u8, String, String)> = Vec::new();
+        if !ai_cfg.models.groq_chat.trim().is_empty() {
+            for (slot, secret) in groq_keys {
+                plan.push((
+                    KeyProvider::Groq,
+                    slot,
+                    secret,
+                    ai_cfg.models.groq_chat.trim().to_string(),
+                ));
+            }
+        }
+        let gem_model = ai_cfg.models.gemini_fallback.trim();
+        if !gem_model.is_empty() {
+            for (slot, secret) in gemini_keys {
+                plan.push((KeyProvider::Gemini, slot, secret, gem_model.to_string()));
+            }
+        }
+        if plan.is_empty() {
+            return AutoOutcome::Failed(WallyError::NoKeysConfigured);
+        }
+
+        let mut last_err = WallyError::NetworkDown;
+        for (provider, slot, api_key, model) in plan {
+            if handle.token.is_cancelled() {
+                return AutoOutcome::Cancelled;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return AutoOutcome::Failed(WallyError::TimedOut);
+            }
+            let base_url = match provider {
+                KeyProvider::Groq => ep.groq_base_url.clone(),
+                KeyProvider::Gemini => ep.gemini_base_url.clone(),
+            };
+            let ctx = CallContext {
+                api_key,
+                base_url,
+                timeout: ep.first_token_timeout.min(remaining),
+                cancel: handle.token.clone(),
+            };
+            let mut req = auto_req.clone();
+            req.model = model.clone();
+            let mut detector = NeedsWebDetector::new();
+            let mut escalated = false;
+            let res = client
+                .chat_stream(provider, &ctx, &req, |delta| match detector.feed(delta) {
+                    MarkerDecision::Hold => {}
+                    MarkerDecision::Recognized => escalated = true,
+                    MarkerDecision::Release(text) => {
+                        if !text.is_empty() {
+                            if let Some(snap) = self.try_append_delta(handle, &text) {
+                                on_emit(snap);
+                            }
+                        }
+                    }
+                })
+                .await;
+            match detector.finish() {
                 MarkerDecision::Recognized => escalated = true,
                 MarkerDecision::Release(text) => {
                     if !text.is_empty() {
@@ -706,30 +762,26 @@ impl AiController {
                         }
                     }
                 }
-            })
-            .await;
-        match detector.finish() {
-            MarkerDecision::Recognized => escalated = true,
-            MarkerDecision::Release(text) => {
-                if !text.is_empty() {
-                    if let Some(snap) = self.try_append_delta(handle, &text) {
+                MarkerDecision::Hold => {}
+            }
+            if handle.token.is_cancelled() {
+                return AutoOutcome::Cancelled;
+            }
+            if escalated {
+                return AutoOutcome::NeedsWeb;
+            }
+            match res {
+                Ok(resp) => return AutoOutcome::Answered(resp),
+                Err(ProviderError::Cancelled) => return AutoOutcome::Cancelled,
+                Err(err) => {
+                    last_err = err.to_wally_error(provider, slot, "chat", &model);
+                    if let Some(snap) = self.try_clear_partial(handle, "thinking") {
                         on_emit(snap);
                     }
                 }
             }
-            MarkerDecision::Hold => {}
         }
-        if handle.token.is_cancelled() {
-            return AutoOutcome::Cancelled;
-        }
-        if escalated {
-            return AutoOutcome::NeedsWeb;
-        }
-        match res {
-            Ok(resp) => AutoOutcome::Answered(resp),
-            Err(ProviderError::Cancelled) => AutoOutcome::Cancelled,
-            Err(err) => AutoOutcome::Failed(err.to_wally_error(provider, slot, "chat", &model)),
-        }
+        AutoOutcome::Failed(last_err)
     }
 
     pub async fn execute_see<F>(
@@ -876,5 +928,435 @@ mod tests {
         let after_clear = ctrl.clear_history();
         assert!(after_clear.history.is_empty());
         assert_eq!(after_clear.follow_up_count, 0);
+    }
+
+    #[test]
+    fn panic_while_idle_twice_and_retry_after_panic_are_safe() {
+        let ctrl = AiController::new(Arc::new(FakeKeyStore::default()));
+        let s1 = ctrl.panic_reset();
+        assert!(!s1.busy);
+        assert!(s1.history.is_empty());
+        assert!(!s1.can_retry);
+
+        let s2 = ctrl.panic_reset();
+        assert!(!s2.busy);
+        assert_eq!(ctrl.start_retry().unwrap_err(), WallyError::NothingToRetry);
+    }
+
+    #[derive(Clone)]
+    enum FakeReply {
+        RateLimited,
+        SseChunks(Vec<String>, Duration),
+        Hang(Duration),
+    }
+
+    async fn spawn_fake_server(
+        replies: std::collections::HashMap<String, FakeReply>,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_auth = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen_auth);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let replies = replies.clone();
+                let seen = Arc::clone(&seen_clone);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = match sock.read(&mut buf).await {
+                        Ok(n) if n > 0 => n,
+                        _ => return,
+                    };
+                    let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let mut auth_key = String::new();
+                    for line in req_text.lines() {
+                        let lc = line.to_ascii_lowercase();
+                        if let Some(rest) = lc.strip_prefix("authorization: bearer ") {
+                            auth_key = line[line.len() - rest.len()..].trim().to_string();
+                        } else if let Some(rest) = lc.strip_prefix("x-goog-api-key:") {
+                            auth_key = line[line.len() - rest.len()..].trim().to_string();
+                        }
+                    }
+                    seen.lock().unwrap().push(auth_key.clone());
+
+                    let reply = replies
+                        .get(&auth_key)
+                        .or_else(|| replies.get("*"))
+                        .cloned()
+                        .unwrap_or(FakeReply::RateLimited);
+
+                    match reply {
+                        FakeReply::RateLimited => {
+                            let resp = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 5\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                        }
+                        FakeReply::Hang(dur) => {
+                            tokio::time::sleep(dur).await;
+                        }
+                        FakeReply::SseChunks(chunks, delay) => {
+                            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+                            let _ = sock.write_all(head.as_bytes()).await;
+                            for ch in chunks {
+                                if !delay.is_zero() {
+                                    tokio::time::sleep(delay).await;
+                                }
+                                if sock.write_all(ch.as_bytes()).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        (format!("http://{addr}"), seen_auth)
+    }
+
+    fn groq_sse(text: &str) -> String {
+        format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"content\":{:?}}}}}]}}\n\n",
+            text
+        )
+    }
+
+    fn gemini_sse(text: &str, thought: bool, finish: bool) -> String {
+        let fin = if finish {
+            ",\"finishReason\":\"STOP\""
+        } else {
+            ""
+        };
+        format!(
+            "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":{:?},\"thought\":{thought}}}]}}{fin}}}]}}\n\n",
+            text
+        )
+    }
+
+    fn ai_cfg(web_mode: WebMode, gemini_model: &str) -> AiSettings {
+        let mut cfg = AiSettings::default();
+        cfg.models.gemini_fallback = gemini_model.to_string();
+        if let Some(p) = cfg.profiles.first_mut() {
+            p.web.mode = web_mode;
+        }
+        cfg
+    }
+
+    #[test]
+    fn fake_server_rate_limit_switches_to_second_groq_key() {
+        let ks = Arc::new(FakeKeyStore::default());
+        ks.set(KeyProvider::Groq, 1, "groq-rl").unwrap();
+        ks.set(KeyProvider::Groq, 2, "groq-ok").unwrap();
+        let ctrl = Arc::new(AiController::new(ks));
+
+        let rt = ctrl.runtime_handle();
+        let (url, seen) = rt.block_on(async {
+            let mut map = std::collections::HashMap::new();
+            map.insert("groq-rl".to_string(), FakeReply::RateLimited);
+            map.insert(
+                "groq-ok".to_string(),
+                FakeReply::SseChunks(
+                    vec![
+                        groq_sse("Answer from slot 2"),
+                        "data: [DONE]\n\n".to_string(),
+                    ],
+                    Duration::ZERO,
+                ),
+            );
+            spawn_fake_server(map).await
+        });
+        ctrl.set_endpoints(ProviderEndpoints {
+            groq_base_url: Some(url),
+            gemini_base_url: None,
+            first_token_timeout: Duration::from_secs(5),
+            operation_deadline: Duration::from_secs(10),
+        });
+
+        let (h, _) = ctrl.start_question("Test failover".to_string()).unwrap();
+        rt.block_on(Arc::clone(&ctrl).execute_question(
+            h,
+            "Test failover".to_string(),
+            ai_cfg(WebMode::Auto, ""),
+            |_| {},
+        ));
+
+        let snap = ctrl.snapshot();
+        assert!(!snap.busy);
+        assert_eq!(snap.error, None);
+        assert_eq!(snap.history.len(), 1);
+        assert_eq!(snap.history[0].answer, "Answer from slot 2");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["groq-rl".to_string(), "groq-ok".to_string()]
+        );
+    }
+
+    #[test]
+    fn fake_server_falls_back_to_gemini_and_skips_thought_parts() {
+        let ks = Arc::new(FakeKeyStore::default());
+        ks.set(KeyProvider::Groq, 1, "groq-rl").unwrap();
+        ks.set(KeyProvider::Gemini, 1, "gem-ok").unwrap();
+        let ctrl = Arc::new(AiController::new(ks));
+
+        let rt = ctrl.runtime_handle();
+        let (url, seen) = rt.block_on(async {
+            let mut map = std::collections::HashMap::new();
+            map.insert("groq-rl".to_string(), FakeReply::RateLimited);
+            map.insert(
+                "gem-ok".to_string(),
+                FakeReply::SseChunks(
+                    vec![
+                        gemini_sse("HIDDEN_THOUGHT", true, false),
+                        gemini_sse("Gemini final answer.", false, true),
+                    ],
+                    Duration::ZERO,
+                ),
+            );
+            spawn_fake_server(map).await
+        });
+        ctrl.set_endpoints(ProviderEndpoints {
+            groq_base_url: Some(url.clone()),
+            gemini_base_url: Some(url),
+            first_token_timeout: Duration::from_secs(5),
+            operation_deadline: Duration::from_secs(10),
+        });
+
+        let (h, _) = ctrl.start_question("Need fallback".to_string()).unwrap();
+        rt.block_on(Arc::clone(&ctrl).execute_question(
+            h,
+            "Need fallback".to_string(),
+            ai_cfg(WebMode::Auto, "fake-gemini-model"),
+            |_| {},
+        ));
+
+        let snap = ctrl.snapshot();
+        assert_eq!(snap.error, None);
+        assert_eq!(snap.history.len(), 1);
+        assert_eq!(snap.history[0].answer, "Gemini final answer.");
+        assert!(!snap.history[0].answer.contains("HIDDEN_THOUGHT"));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["groq-rl".to_string(), "gem-ok".to_string()]
+        );
+    }
+
+    #[test]
+    fn fake_server_auto_mode_escalates_needs_web_and_returns_full_url() {
+        let ks = Arc::new(FakeKeyStore::default());
+        ks.set(KeyProvider::Groq, 1, "groq-web").unwrap();
+        let ctrl = Arc::new(AiController::new(ks));
+        let calls = Arc::new(Mutex::new(0usize));
+        let calls_ref = Arc::clone(&calls);
+
+        let rt = ctrl.runtime_handle();
+        let url = rt.block_on(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let c = Arc::clone(&calls_ref);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 8192];
+                        let _ = sock.read(&mut buf).await;
+                        let n = {
+                            let mut g = c.lock().unwrap();
+                            *g += 1;
+                            *g
+                        };
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                        let _ = sock.write_all(head.as_bytes()).await;
+                        if n == 1 {
+                            let _ = sock.write_all(groq_sse("NEEDS_").as_bytes()).await;
+                            let _ = sock.write_all(groq_sse("WEB").as_bytes()).await;
+                            let _ = sock.write_all(b"data: [DONE]\n\n").await;
+                        } else {
+                            let chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"42 USD\",\"executed_tools\":[{\"name\":\"browser.search\",\"search_results\":{\"results\":[{\"url\":\"https://example.com/price\"}]}}]}}]}\n\n";
+                            let _ = sock.write_all(chunk.as_bytes()).await;
+                            let _ = sock.write_all(b"data: [DONE]\n\n").await;
+                        }
+                    });
+                }
+            });
+            format!("http://{addr}")
+        });
+        ctrl.set_endpoints(ProviderEndpoints {
+            groq_base_url: Some(url),
+            gemini_base_url: None,
+            first_token_timeout: Duration::from_secs(5),
+            operation_deadline: Duration::from_secs(10),
+        });
+
+        let (h, _) = ctrl.start_question("Latest price?".to_string()).unwrap();
+        rt.block_on(Arc::clone(&ctrl).execute_question(
+            h,
+            "Latest price?".to_string(),
+            ai_cfg(WebMode::Auto, ""),
+            |_| {},
+        ));
+
+        let snap = ctrl.snapshot();
+        assert_eq!(snap.history.len(), 1);
+        assert_eq!(snap.history[0].answer, "42 USD");
+        assert_eq!(snap.history[0].sources, vec!["https://example.com/price"]);
+        assert_eq!(snap.history[0].tags, vec!["from web"]);
+    }
+
+    #[test]
+    fn fake_server_timeout_reports_timed_out() {
+        let ks = Arc::new(FakeKeyStore::default());
+        ks.set(KeyProvider::Groq, 1, "hang").unwrap();
+        let ctrl = Arc::new(AiController::new(ks));
+
+        let rt = ctrl.runtime_handle();
+        let (url, _) = rt.block_on(async {
+            let mut map = std::collections::HashMap::new();
+            map.insert("hang".to_string(), FakeReply::Hang(Duration::from_secs(5)));
+            spawn_fake_server(map).await
+        });
+        ctrl.set_endpoints(ProviderEndpoints {
+            groq_base_url: Some(url),
+            gemini_base_url: None,
+            first_token_timeout: Duration::from_millis(120),
+            operation_deadline: Duration::from_secs(2),
+        });
+
+        let (h, _) = ctrl.start_question("Will timeout".to_string()).unwrap();
+        rt.block_on(Arc::clone(&ctrl).execute_question(
+            h,
+            "Will timeout".to_string(),
+            ai_cfg(WebMode::Never, ""),
+            |_| {},
+        ));
+
+        let snap = ctrl.snapshot();
+        assert!(!snap.busy);
+        assert_eq!(snap.stage, "error");
+        assert_eq!(
+            snap.error.as_deref(),
+            Some("Timed out. Click Retry to try again.")
+        );
+        assert!(snap.history.is_empty());
+    }
+
+    #[test]
+    fn fake_server_cancel_stops_active_stream_cleanly() {
+        let ks = Arc::new(FakeKeyStore::default());
+        ks.set(KeyProvider::Groq, 1, "slow").unwrap();
+        let ctrl = Arc::new(AiController::new(ks));
+
+        let rt = ctrl.runtime_handle();
+        let (url, _) = rt.block_on(async {
+            let mut map = std::collections::HashMap::new();
+            map.insert(
+                "slow".to_string(),
+                FakeReply::SseChunks(
+                    vec![
+                        groq_sse("First chunk "),
+                        groq_sse("SHOULD_NOT_APPEAR"),
+                        "data: [DONE]\n\n".to_string(),
+                    ],
+                    Duration::from_millis(250),
+                ),
+            );
+            spawn_fake_server(map).await
+        });
+        ctrl.set_endpoints(ProviderEndpoints {
+            groq_base_url: Some(url),
+            gemini_base_url: None,
+            first_token_timeout: Duration::from_secs(5),
+            operation_deadline: Duration::from_secs(10),
+        });
+
+        let (h, _) = ctrl.start_question("Cancel me".to_string()).unwrap();
+        let ctrl_task = Arc::clone(&ctrl);
+        let task = rt.spawn(ctrl_task.execute_question(
+            h,
+            "Cancel me".to_string(),
+            ai_cfg(WebMode::Never, ""),
+            |_| {},
+        ));
+        rt.block_on(async {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let after_cancel = ctrl.cancel();
+            assert!(!after_cancel.busy);
+            assert_eq!(after_cancel.error, None);
+            let _ = task.await;
+        });
+
+        let snap = ctrl.snapshot();
+        assert!(!snap.busy);
+        assert_eq!(snap.error, None);
+        assert_eq!(snap.streaming_text, "");
+        assert!(snap.history.is_empty());
+    }
+
+    #[test]
+    fn fake_server_panic_ignores_late_chunks_and_collapses_completed_history() {
+        let ks = Arc::new(FakeKeyStore::default());
+        ks.set(KeyProvider::Groq, 1, "slow").unwrap();
+        let ctrl = Arc::new(AiController::new(ks));
+
+        let (done_h, _) = ctrl.start_question("Earlier Q".to_string()).unwrap();
+        ctrl.try_finish(&done_h, "Earlier A".to_string(), vec![], vec![], true)
+            .unwrap();
+
+        let rt = ctrl.runtime_handle();
+        let (url, _) = rt.block_on(async {
+            let mut map = std::collections::HashMap::new();
+            map.insert(
+                "slow".to_string(),
+                FakeReply::SseChunks(
+                    vec![
+                        groq_sse("PARTIAL_TEXT "),
+                        groq_sse("LATE_AFTER_PANIC"),
+                        "data: [DONE]\n\n".to_string(),
+                    ],
+                    Duration::from_millis(120),
+                ),
+            );
+            spawn_fake_server(map).await
+        });
+        ctrl.set_endpoints(ProviderEndpoints {
+            groq_base_url: Some(url),
+            gemini_base_url: None,
+            first_token_timeout: Duration::from_secs(5),
+            operation_deadline: Duration::from_secs(10),
+        });
+
+        let (h, _) = ctrl.start_question("In flight".to_string()).unwrap();
+        let ctrl_task = Arc::clone(&ctrl);
+        let task = rt.spawn(ctrl_task.execute_question(
+            h.clone(),
+            "In flight".to_string(),
+            ai_cfg(WebMode::Never, ""),
+            |_| {},
+        ));
+        rt.block_on(async {
+            tokio::time::sleep(Duration::from_millis(180)).await;
+            let panicked = ctrl.panic_reset();
+            assert!(!panicked.busy);
+            assert!(h.token.is_cancelled());
+            assert_eq!(panicked.streaming_text, "");
+            assert!(!panicked.can_retry);
+            assert_eq!(panicked.follow_up_count, 0);
+            assert!(panicked.history_collapsed);
+            let _ = task.await;
+            tokio::time::sleep(Duration::from_millis(180)).await;
+        });
+
+        let final_snap = ctrl.snapshot();
+        assert_eq!(final_snap.history.len(), 1);
+        assert_eq!(final_snap.history[0].answer, "Earlier A");
+        assert!(final_snap.history_collapsed);
+        assert_eq!(final_snap.streaming_text, "");
+        assert!(!final_snap.can_retry);
     }
 }

@@ -290,4 +290,20 @@ mod tests {
         assert!(!should_attach_sources("Not found online.", true));
         assert!(should_attach_sources("It is 42.", true));
     }
+
+    #[test]
+    fn rejects_word_continuation_and_releases_diverging_prefix() {
+        assert_eq!(
+            run_stream(&["NEED", "ED more details."]),
+            (false, "NEEDED more details.".to_string())
+        );
+        assert_eq!(run_stream(&["NEED"]), (false, "NEED".to_string()));
+        assert_eq!(
+            run_stream(&["- ", "Paris is the capital."]),
+            (false, "- Paris is the capital.".to_string())
+        );
+        assert!(format_web_tags(false, false).is_empty());
+        assert_eq!(format_web_tags(false, true), vec!["no web"]);
+        assert_eq!(format_web_tags(true, false), vec!["from web"]);
+    }
 }

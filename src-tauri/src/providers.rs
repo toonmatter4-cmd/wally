@@ -741,4 +741,78 @@ mod tests {
         assert!(clean.contains("[redacted]"));
         assert!(clean.contains("[image-data-removed]"));
     }
+
+    #[test]
+    fn gemini_body_sends_thinking_low_and_no_sampling_params() {
+        let req = ChatRequest {
+            model: "fake-gemini".to_string(),
+            system_prompt: Some("sys".to_string()),
+            user_text: "hi".to_string(),
+            image: None,
+            stream: true,
+            enable_browser_search: false,
+        };
+        let body = ProviderClient::build_gemini_body(&req);
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "low"
+        );
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            false
+        );
+        assert!(body["generationConfig"].get("temperature").is_none());
+        assert!(body["generationConfig"].get("topP").is_none());
+        assert!(body["generationConfig"].get("topK").is_none());
+        assert!(body.get("systemInstruction").is_some());
+    }
+
+    #[test]
+    fn sse_disconnect_malformed_and_trailing_done() {
+        let mut p = SseParser::new();
+        assert_eq!(
+            p.feed("data: {\"partial\":true}\n\n"),
+            vec![SseEvent::Data("{\"partial\":true}".to_string())]
+        );
+        assert!(p.finish().is_empty());
+        assert!(!p.saw_done());
+
+        let mut p2 = SseParser::new();
+        assert_eq!(
+            p2.feed("data: {not json\n\n"),
+            vec![SseEvent::Data("{not json".to_string())]
+        );
+
+        let mut p3 = SseParser::new();
+        assert!(p3.feed("data: [DONE]").is_empty());
+        assert_eq!(p3.finish(), vec![SseEvent::Done]);
+        assert!(p3.saw_done());
+    }
+
+    #[test]
+    fn classify_400_and_retry_after_mapping() {
+        assert_eq!(
+            classify_400(r#"{"error":{"code":"tool_use_failed"}}"#, ""),
+            ProviderError::ToolUseFailed
+        );
+        assert!(matches!(
+            classify_400(
+                r#"{"error":{"message":"Model does not support image input"}}"#,
+                ""
+            ),
+            ProviderError::CapabilityUnsupported { .. }
+        ));
+        assert_eq!(
+            map_http_error(429, Some("42"), "{}", "m", ""),
+            ProviderError::RateLimited {
+                retry_after_secs: Some(42)
+            }
+        );
+        assert_eq!(
+            map_http_error(404, None, "{}", "old-model", ""),
+            ProviderError::ModelRetired {
+                model_id: "old-model".to_string()
+            }
+        );
+    }
 }

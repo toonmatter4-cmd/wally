@@ -497,4 +497,21 @@ mod tests {
         assert_eq!(s.panic_hotkey, DEFAULT_PANIC_HOTKEY);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
+
+    #[test]
+    fn atomic_save_overwrites_without_leaving_tmp_and_defaults_gemini_blank() {
+        let path = temp_path("atomic.json");
+        let s1 = Settings::default();
+        assert!(s1.ai.models.gemini_fallback.is_empty());
+        assert!(!s1.ai.follow_ups);
+        assert_eq!(s1.side_bar.side, "right");
+        save_to(&path, &s1).unwrap();
+
+        let mut s2 = s1;
+        s2.ai.follow_ups = true;
+        save_to(&path, &s2).unwrap();
+        assert!(!path.with_extension("json.tmp").exists());
+        assert!(load_from(&path).ai.follow_ups);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
 }
