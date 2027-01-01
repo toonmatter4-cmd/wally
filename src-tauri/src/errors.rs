@@ -39,6 +39,8 @@ pub enum WallyError {
     CredentialStore,
     #[error("capture failed")]
     CaptureFailed,
+    #[error("no phone picture available")]
+    NoPhonePicture,
     #[error("empty question")]
     EmptyQuestion,
     #[error("cancelled")]
@@ -78,6 +80,9 @@ impl WallyError {
                     .to_string()
             }
             Self::CaptureFailed => "Could not capture the screen.".to_string(),
+            Self::NoPhonePicture => {
+                "No phone picture available. Start mirroring first.".to_string()
+            }
             Self::EmptyQuestion => "Type a question first.".to_string(),
             Self::Cancelled => String::new(),
         }

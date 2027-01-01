@@ -133,13 +133,17 @@
   };
   var phoneRunning = false;
   var phoneActiveGen = -1;
+  var phoneDecodeGen = -1;
   var phoneDecoder = null;
   var phoneCodec = 'avc1.42E01F';
   var phoneSpsPps = null;
   var phoneNeedsKey = true;
   var phonePendingFrame = null;
+  var phonePendingGen = -1;
+  var phoneFrameHolder = P.createLatestFrameHolder();
   var phoneFrozenFrame = null;
   var phoneHasFrame = false;
+  var seePhoneInFlight = false;
   var phoneTouchActive = false;
   var phoneLastTouchMoveMs = 0;
   var phoneLastFrameSize = { w: 0, h: 0 };
@@ -229,18 +233,26 @@
     phoneGl.texParameteri(phoneGl.TEXTURE_2D, phoneGl.TEXTURE_MAG_FILTER, phoneGl.LINEAR);
   })();
 
+  function syncFrameRef() {
+    var cur = phoneFrameHolder.get();
+    phoneFrozenFrame = cur.frame;
+    phoneHasFrame = cur.hasFrame;
+  }
+
   function closeFrozenFrame() {
-    if (phoneFrozenFrame) {
-      try {
-        phoneFrozenFrame.close();
-      } catch (e) {}
-      phoneFrozenFrame = null;
-    }
+    phoneFrameHolder.clear();
+    syncFrameRef();
   }
 
   function clearPhoneCanvas() {
+    if (phonePendingFrame) {
+      try {
+        phonePendingFrame.close();
+      } catch (e) {}
+      phonePendingFrame = null;
+      phonePendingGen = -1;
+    }
     closeFrozenFrame();
-    phoneHasFrame = false;
     phoneLastFrameSize = { w: 0, h: 0 };
     if (phoneGl) {
       phoneGl.clearColor(0, 0, 0, 0);
@@ -359,36 +371,64 @@
     }
   }
 
+  function isPhoneTabVisible() {
+    return !collapsed && !document.hidden && settings.activeTab === 'phone';
+  }
+
   function drawNewestPhoneFrame() {
     phoneRafScheduled = false;
     var frame = phonePendingFrame;
+    var frameGen = phonePendingGen;
     phonePendingFrame = null;
+    phonePendingGen = -1;
     if (!frame) return;
-    if (!phoneRunning) {
-      frame.close();
-      return;
+    var res = phoneFrameHolder.acceptFrame(
+      frame,
+      frameGen,
+      phoneActiveGen,
+      phoneRunning,
+      !!phoneStatus.frozen,
+      isPhoneTabVisible()
+    );
+    syncFrameRef();
+    if (!res.accepted) return;
+    if (res.shouldDraw && res.frame) {
+      renderPhoneFrame(res.frame);
+    } else {
+      syncPhoneEmptyLabel();
     }
-    if (phoneStatus.frozen) {
-      if (!phoneFrozenFrame) {
-        phoneFrozenFrame = frame;
-        renderPhoneFrame(phoneFrozenFrame);
-      } else {
-        frame.close();
-      }
-      return;
-    }
-    renderPhoneFrame(frame);
-    closeFrozenFrame();
-    phoneFrozenFrame = frame;
   }
 
   function schedulePhoneDraw(frame) {
-    if (!phoneRunning || (phoneStatus.frozen && phoneFrozenFrame)) {
-      frame.close();
+    var msgGen = phoneDecodeGen;
+    // While the Phone tab is hidden (e.g. on AI tab, collapsed, or hidden), update the latest
+    // raw VideoFrame immediately instead of waiting on requestAnimationFrame so `See phone`
+    // always sends the newest live picture.
+    if (!isPhoneTabVisible()) {
+      phoneFrameHolder.acceptFrame(
+        frame,
+        msgGen,
+        phoneActiveGen,
+        phoneRunning,
+        !!phoneStatus.frozen,
+        false
+      );
+      syncFrameRef();
       return;
     }
-    if (phonePendingFrame) phonePendingFrame.close();
+    if (!phoneRunning || msgGen !== phoneActiveGen || (phoneStatus.frozen && phoneFrameHolder.get().hasFrame)) {
+      try {
+        frame.close();
+      } catch (e) {}
+      return;
+    }
+    if (phonePendingFrame) {
+      try {
+        phonePendingFrame.close();
+      } catch (e) {}
+    }
     phonePendingFrame = frame;
+    phonePendingGen = msgGen;
     if (!phoneRafScheduled) {
       phoneRafScheduled = true;
       requestAnimationFrame(drawNewestPhoneFrame);
@@ -441,6 +481,7 @@
       phoneNeedsKey = false;
     }
     if (!phoneDecoder || phoneDecoder.state !== 'configured') return;
+    phoneDecodeGen = phoneActiveGen;
     var data = msg.isKey && phoneSpsPps ? P.concatBytes(phoneSpsPps, msg.payload) : msg.payload;
     try {
       phoneDecoder.decode(
@@ -708,6 +749,78 @@
     syncSideBarVisibility();
   }
 
+  function captureCleanPhoneJpegBytes(frame) {
+    return new Promise(function (resolve, reject) {
+      if (!frame || !frame.displayWidth || !frame.displayHeight) {
+        reject(new Error('No phone picture available. Start mirroring first.'));
+        return;
+      }
+      var rect = P.cropRectForTrim(frame.displayWidth, frame.displayHeight, settings.phone);
+      var off = document.createElement('canvas');
+      off.width = rect.sw;
+      off.height = rect.sh;
+      var ctx = off.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Could not read the phone picture.'));
+        return;
+      }
+      try {
+        // Draw directly from the raw decoded VideoFrame (never `#phone-canvas`) so auto-invert,
+        // dark cutoff, backing, opacity, and See-through effects are never baked into the image.
+        ctx.drawImage(frame, rect.sx, rect.sy, rect.sw, rect.sh, 0, 0, rect.sw, rect.sh);
+      } catch (e) {
+        reject(new Error('Could not read the phone picture.'));
+        return;
+      }
+      off.toBlob(
+        function (blob) {
+          if (!blob) {
+            reject(new Error('Could not encode the phone picture.'));
+            return;
+          }
+          blob
+            .arrayBuffer()
+            .then(function (buf) {
+              resolve(Array.from(new Uint8Array(buf)));
+            })
+            .catch(function () {
+              reject(new Error('Could not read the phone picture.'));
+            });
+        },
+        'image/jpeg',
+        0.9
+      );
+    });
+  }
+
+  function triggerSeePhone() {
+    if (seePhoneInFlight) return;
+    var cur = phoneFrameHolder.get();
+    if (!phoneRunning || !cur.hasFrame || !cur.frame || cur.gen <= 0) {
+      showNotice('No phone picture available. Start mirroring first.');
+      return;
+    }
+    var frameGen = cur.gen;
+    seePhoneInFlight = true;
+    captureCleanPhoneJpegBytes(cur.frame)
+      .then(function (bytes) {
+        var latest = phoneFrameHolder.get();
+        if (!phoneRunning || !latest.hasFrame || latest.gen !== frameGen) {
+          showNotice('No phone picture available. Start mirroring first.');
+          return;
+        }
+        return invoke('see_phone_cmd', { jpegBytes: bytes, streamGen: frameGen });
+      })
+      .catch(function (err) {
+        if (err) {
+          showNotice(String(err.message || err));
+        }
+      })
+      .finally(function () {
+        seePhoneInFlight = false;
+      });
+  }
+
   function handleSideButtonClick(btnDef) {
     if (btnDef.note) {
       showNotice(btnDef.note);
@@ -719,6 +832,8 @@
       invoke('listen_cmd').catch(function () {});
     } else if (btnDef.id === 'see') {
       invoke('see_screen_cmd').catch(function () {});
+    } else if (btnDef.id === 'seePhone') {
+      triggerSeePhone();
     } else if (btnDef.id === 'retry') {
       invoke('retry_ai_cmd').catch(function () {});
     } else if (btnDef.id === 'cancel') {
@@ -1041,6 +1156,12 @@
     phonePane.hidden = tab !== 'phone';
     if (collapsed) {
       setDisplayPanelOpen(false);
+    } else if (tab === 'phone' && phoneFrozenFrame) {
+      requestAnimationFrame(function () {
+        if (phoneFrozenFrame && isPhoneTabVisible()) {
+          renderPhoneFrame(phoneFrozenFrame);
+        }
+      });
     }
     renderAiState();
   }
@@ -1470,7 +1591,6 @@
 
   listen('phone_status', function (event) {
     if (event.payload) {
-      var prevState = phoneStatus.state;
       phoneStatus = event.payload;
       phoneRunning = !!phoneStatus.running;
       if (phoneRunning && typeof phoneStatus.streamGen === 'number') {
@@ -1478,8 +1598,19 @@
       } else if (!phoneRunning) {
         phoneActiveGen = -1;
       }
-      if (phoneStatus.state === 'reconnecting' && prevState !== 'reconnecting') {
+      if (
+        phoneStatus.state === 'reconnecting' ||
+        phoneStatus.state === 'disconnected' ||
+        phoneStatus.state === 'idle'
+      ) {
+        // Keep what is on screen identical to what `See phone` can send:
+        // clear the picture and turn Freeze off whenever disconnected or reconnecting.
+        phoneStatus.frozen = false;
         phoneNeedsKey = true;
+        if (phoneStatus.state !== 'reconnecting') {
+          phoneSpsPps = null;
+        }
+        clearPhoneCanvas();
       }
       renderPhoneStatus();
     }

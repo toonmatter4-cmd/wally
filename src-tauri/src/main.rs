@@ -292,6 +292,50 @@ fn see_screen_cmd(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn see_phone_cmd(
+    jpeg_bytes: Vec<u8>,
+    stream_gen: u64,
+    app: AppHandle,
+    ai: State<'_, Arc<AiController>>,
+    phone: State<'_, Arc<SessionManager>>,
+    settings: State<'_, Arc<SettingsState>>,
+    overlay: State<'_, Arc<OverlayState>>,
+) -> Result<(), String> {
+    if !phone.should_emit_frame(stream_gen) {
+        let msg = wally::errors::WallyError::NoPhonePicture.user_message();
+        let _ = app.emit_to(OVERLAY_LABEL, "notice", serde_json::json!({ "text": msg }));
+        return Err(msg);
+    }
+    let normalized = wally::capture::normalize_phone_jpeg(&jpeg_bytes).map_err(|_| {
+        let msg = wally::errors::WallyError::NoPhonePicture.user_message();
+        let _ = app.emit_to(OVERLAY_LABEL, "notice", serde_json::json!({ "text": msg }));
+        msg
+    })?;
+    let (handle, snap) = ai.start_see_phone(normalized.clone()).map_err(|e| {
+        let msg = e.user_message();
+        let _ = app.emit_to(OVERLAY_LABEL, "notice", serde_json::json!({ "text": msg }));
+        msg
+    })?;
+    if settings.snapshot().active_tab != "ai" {
+        if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
+            switch_tab(&window, overlay.inner(), settings.inner(), "ai");
+        }
+    }
+    emit_ai_snapshot(&app, snap);
+    let ai_cfg = settings.snapshot().ai;
+    let ctrl = Arc::clone(ai.inner());
+    let app_for_task = app.clone();
+    ai.runtime_handle().spawn(async move {
+        ctrl.execute_see_phone(handle, normalized, ai_cfg, move |s| {
+            emit_ai_snapshot(&app_for_task, s);
+        })
+        .await;
+    });
+    Ok(())
+}
+
+#[tauri::command]
 fn retry_ai_cmd(
     app: AppHandle,
     ai: State<'_, Arc<AiController>>,
@@ -316,6 +360,12 @@ fn retry_ai_cmd(
             }
             LastInput::Screenshot(bytes) => {
                 ctrl.execute_see(handle, Some(bytes), ai_cfg, move |s| {
+                    emit_ai_snapshot(&app_for_task, s);
+                })
+                .await;
+            }
+            LastInput::PhoneImage(bytes) => {
+                ctrl.execute_see_phone(handle, bytes, ai_cfg, move |s| {
                     emit_ai_snapshot(&app_for_task, s);
                 })
                 .await;
@@ -700,6 +750,7 @@ fn main() {
             update_ai_settings_cmd,
             ask_question_cmd,
             see_screen_cmd,
+            see_phone_cmd,
             retry_ai_cmd,
             cancel_ai_cmd,
             clear_history_cmd,

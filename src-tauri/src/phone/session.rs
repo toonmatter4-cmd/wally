@@ -279,7 +279,8 @@ impl SessionManager {
         true
     }
 
-    /// Clears the active touch state and drops the control writer on disconnect (turns Control off).
+    /// Clears the active touch state and drops the control writer on disconnect (turns Control and
+    /// Freeze off so what is on screen always matches what `See phone` can send).
     pub fn clear_control_on_disconnect(&self) {
         *self.active_touch.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self
@@ -287,8 +288,10 @@ impl SessionManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         self.control_on.store(false, Ordering::SeqCst);
+        self.frozen.store(false, Ordering::SeqCst);
         let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
         s.control_on = false;
+        s.frozen = false;
     }
 
     pub fn has_active_touch(&self) -> bool {
@@ -686,6 +689,7 @@ impl SessionManager {
                         s.devices.clear();
                         s.attempt = attempt;
                         s.control_on = false;
+                        s.frozen = false;
                     });
                 }
             }
@@ -1060,12 +1064,16 @@ mod tests {
         assert!(!mgr.is_control_on());
         assert_eq!(recorded_actions(&buf), vec![ACTION_DOWN, ACTION_UP]);
 
-        // 6. Disconnect clears touch state and turns Control off cleanly
+        // 6. Disconnect clears touch state, turns Control off, AND turns Freeze off
         let (mgr, _buf) = setup_live_control_session();
         mgr.send_touch(ACTION_DOWN, 0.5, 0.5).unwrap();
+        assert!(mgr.toggle_freeze());
+        assert!(mgr.is_frozen());
         mgr.clear_control_on_disconnect();
         assert!(!mgr.has_active_touch());
         assert!(!mgr.is_control_on());
+        assert!(!mgr.is_frozen());
+        assert!(!mgr.current_status().frozen);
 
         // 7. Quality reconnect turns Control off and releases held touch
         let (mgr, buf) = setup_live_control_session();

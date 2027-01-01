@@ -80,6 +80,28 @@ pub fn encode_with_ladder(
     last.ok_or_else(|| CaptureError::Encode("resize ladder exhausted".to_string()))
 }
 
+/// Validates an in-memory JPEG captured from the clean phone video frame.
+/// Keeps the original bytes untouched when already within the resize and byte budget so small
+/// text is never hurt by double-JPEG compression. Steps down via the resize ladder only if over
+/// budget. Never touches disk.
+pub fn normalize_phone_jpeg(jpeg_bytes: &[u8]) -> Result<Vec<u8>, CaptureError> {
+    if jpeg_bytes.len() < 4 || jpeg_bytes[0] != 0xFF || jpeg_bytes[1] != 0xD8 {
+        return Err(CaptureError::Encode("invalid JPEG header".to_string()));
+    }
+    let decoded = image::load_from_memory_with_format(jpeg_bytes, image::ImageFormat::Jpeg)
+        .map_err(|e| CaptureError::Encode(format!("invalid JPEG data: {e}")))?;
+    let w = decoded.width();
+    let h = decoded.height();
+    if w == 0 || h == 0 {
+        return Err(CaptureError::Encode("empty image dimensions".to_string()));
+    }
+    if w.max(h) <= RESIZE_LADDER[0] && jpeg_bytes.len() <= MAX_IMAGE_BYTES {
+        return Ok(jpeg_bytes.to_vec());
+    }
+    let rgb = decoded.to_rgb8().into_raw();
+    Ok(encode_with_ladder(w, h, rgb, MAX_IMAGE_BYTES, 0)?.jpeg_bytes)
+}
+
 #[cfg(windows)]
 pub fn capture_cursor_monitor() -> Result<CapturedImage, CaptureError> {
     use std::mem::size_of;
@@ -236,5 +258,36 @@ mod tests {
         let stepped = encode_with_ladder(3840, 2160, rgb_4k, 1, 0).unwrap();
         assert_eq!(stepped.ladder_step, RESIZE_LADDER.len() - 1);
         assert_eq!((stepped.width, stepped.height), (1280, 720));
+    }
+
+    #[test]
+    fn normalize_phone_jpeg_keeps_small_valid_jpeg_and_rejects_junk() {
+        let small = encode_with_ladder(
+            1080,
+            2392,
+            solid_rgb(1080, 2392, [10, 20, 30]),
+            MAX_IMAGE_BYTES,
+            0,
+        )
+        .unwrap()
+        .jpeg_bytes;
+        let kept = normalize_phone_jpeg(&small).unwrap();
+        assert_eq!(kept, small);
+
+        // Build an oversized valid JPEG (> 2048 longest edge) and confirm it gets resized down.
+        let mut big_buf = Cursor::new(Vec::new());
+        let big_rgb = solid_rgb(1200, 2600, [50, 60, 70]);
+        JpegEncoder::new_with_quality(&mut big_buf, 85)
+            .encode(&big_rgb, 1200, 2600, ColorType::Rgb8.into())
+            .unwrap();
+        let big_jpeg = big_buf.into_inner();
+        let resized = normalize_phone_jpeg(&big_jpeg).unwrap();
+        let dec = image::load_from_memory_with_format(&resized, image::ImageFormat::Jpeg).unwrap();
+        assert!(dec.width().max(dec.height()) <= RESIZE_LADDER[0]);
+
+        // Empty and corrupted bytes are rejected.
+        assert!(normalize_phone_jpeg(&[]).is_err());
+        assert!(normalize_phone_jpeg(&[0x00, 0x01, 0x02, 0x03]).is_err());
+        assert!(normalize_phone_jpeg(&[0xFF, 0xD8, 0xFF, 0x00, 0x12, 0x34]).is_err());
     }
 }

@@ -18,7 +18,7 @@
     meeting: { id: 'meeting', label: 'Meeting: Off', note: '' },
     listen: { id: 'listen', label: 'Listen', note: '' },
     see: { id: 'see', label: 'See', note: '' },
-    seePhone: { id: 'seePhone', label: 'See phone', note: 'See phone arrives in Step 4.' },
+    seePhone: { id: 'seePhone', label: 'See phone', note: '' },
     retry: { id: 'retry', label: 'Retry', note: '' },
     clearHistory: { id: 'clearHistory', label: 'Clear history', note: '' },
     newTopic: { id: 'newTopic', label: 'New topic', note: '' },
@@ -34,7 +34,7 @@
     fastClear: { id: 'fastClear', label: 'Fast / Clear', note: '' },
     scrollLeft: { id: 'scrollLeft', label: 'Scroll left', note: '' },
     scrollRight: { id: 'scrollRight', label: 'Scroll right', note: '' },
-    seePhone: { id: 'seePhone', label: 'See phone', note: 'See phone arrives in Step 4.' }
+    seePhone: { id: 'seePhone', label: 'See phone', note: '' }
   };
 
   var AI_DEFAULT_IDS = ['meeting', 'listen', 'see', 'seePhone', 'retry'];

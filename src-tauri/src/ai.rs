@@ -23,6 +23,8 @@ const FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(20);
 const OPERATION_DEADLINE: Duration = Duration::from_secs(90);
 const SEE_USER_PROMPT: &str =
     "This is my screen. Answer what is being asked or shown, following the rules.";
+const SEE_PHONE_USER_PROMPT: &str =
+    "This is my phone screen. Answer what is being asked or shown, following the rules.";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -44,6 +46,7 @@ pub struct HistoryItem {
 pub enum LastInput {
     Question(String),
     Screenshot(Vec<u8>),
+    PhoneImage(Vec<u8>),
     Transcript(String),
 }
 
@@ -315,6 +318,41 @@ impl AiController {
         Ok((handle, s.snapshot()))
     }
 
+    pub fn start_see_phone(
+        &self,
+        jpeg_bytes: Vec<u8>,
+    ) -> Result<(OpHandle, AiSnapshot), WallyError> {
+        if jpeg_bytes.is_empty() {
+            return Err(WallyError::NoPhonePicture);
+        }
+        let mut s = lock(&self.inner);
+        if s.active.is_some() {
+            return Err(WallyError::Busy);
+        }
+        s.next_op_id += 1;
+        let op_id = s.next_op_id;
+        let token = CancellationToken::new();
+        s.active = Some(ActiveOp {
+            op_id,
+            epoch: s.epoch,
+            token: token.clone(),
+        });
+        s.last_input = Some(LastInput::PhoneImage(jpeg_bytes));
+        s.stage = "thinking".to_string();
+        s.streaming_text.clear();
+        s.streaming_label = "Phone picture".to_string();
+        s.current_heard = None;
+        s.error = None;
+        let handle = OpHandle {
+            op_id,
+            epoch: s.epoch,
+            kind: "phone".to_string(),
+            prompt_label: "Phone picture".to_string(),
+            token,
+        };
+        Ok((handle, s.snapshot()))
+    }
+
     pub fn start_listen(&self, meeting_on: bool) -> Result<(OpHandle, AiSnapshot), WallyError> {
         if !meeting_on {
             return Err(WallyError::MeetingModeOff);
@@ -365,6 +403,7 @@ impl AiController {
         let (kind, label, heard) = match &last {
             LastInput::Question(q) => ("ask".to_string(), q.clone(), None),
             LastInput::Screenshot(_) => ("see".to_string(), "Screen capture".to_string(), None),
+            LastInput::PhoneImage(_) => ("phone".to_string(), "Phone picture".to_string(), None),
             LastInput::Transcript(t) => (
                 "listen".to_string(),
                 "Meeting audio".to_string(),
@@ -1009,6 +1048,54 @@ impl AiController {
                 }
             }
         };
+        self.execute_image_request(
+            handle,
+            jpeg_bytes,
+            SEE_USER_PROMPT,
+            "from screen",
+            ai_cfg,
+            on_emit,
+        )
+        .await;
+    }
+
+    pub async fn execute_see_phone<F>(
+        self: Arc<Self>,
+        handle: OpHandle,
+        jpeg_bytes: Vec<u8>,
+        ai_cfg: AiSettings,
+        on_emit: F,
+    ) where
+        F: Fn(AiSnapshot) + Send + Sync + 'static,
+    {
+        if jpeg_bytes.is_empty() {
+            if let Some(snap) = self.try_fail(&handle, WallyError::NoPhonePicture) {
+                on_emit(snap);
+            }
+            return;
+        }
+        self.execute_image_request(
+            handle,
+            jpeg_bytes,
+            SEE_PHONE_USER_PROMPT,
+            "Phone",
+            ai_cfg,
+            on_emit,
+        )
+        .await;
+    }
+
+    async fn execute_image_request<F>(
+        self: Arc<Self>,
+        handle: OpHandle,
+        jpeg_bytes: Vec<u8>,
+        user_prompt: &str,
+        tag: &str,
+        ai_cfg: AiSettings,
+        on_emit: F,
+    ) where
+        F: Fn(AiSnapshot) + Send + Sync + 'static,
+    {
         if let Some(snap) = self.try_set_stage(&handle, "thinking") {
             on_emit(snap);
         }
@@ -1016,7 +1103,7 @@ impl AiController {
         let req = ChatRequest {
             model: ai_cfg.models.groq_vision.clone(),
             system_prompt: Some(build_system_prompt(&profile, false)),
-            user_text: SEE_USER_PROMPT.to_string(),
+            user_text: user_prompt.to_string(),
             image: Some(ImagePart {
                 mime_type: "image/jpeg".to_string(),
                 bytes: jpeg_bytes,
@@ -1040,7 +1127,7 @@ impl AiController {
                     &handle,
                     resp.text,
                     Vec::new(),
-                    vec!["from screen".to_string()],
+                    vec![tag.to_string()],
                     ai_cfg.follow_ups,
                 ) {
                     on_emit(snap);
@@ -1766,5 +1853,153 @@ mod tests {
         let calls = seen.lock().unwrap();
         assert!(calls[0].0.contains("/audio/transcriptions") && calls[0].1 == "stt-rl");
         assert!(calls[1].0.contains("/audio/transcriptions") && calls[1].1 == "stt-ok");
+    }
+
+    #[test]
+    fn see_phone_rejects_when_busy() {
+        let ctrl = AiController::new(Arc::new(FakeKeyStore::default()));
+        let (h_active, _) = ctrl.start_question("Active question".to_string()).unwrap();
+        let err = ctrl
+            .start_see_phone(vec![0xFF, 0xD8, 0xFF, 0xD9])
+            .unwrap_err();
+        assert_eq!(err, WallyError::Busy);
+
+        // Active question is untouched and can still finish cleanly.
+        assert!(!h_active.token.is_cancelled());
+        let done = ctrl
+            .try_finish(
+                &h_active,
+                "Active answer".to_string(),
+                vec![],
+                vec![],
+                false,
+            )
+            .unwrap();
+        assert_eq!(done.history.len(), 1);
+        assert_eq!(done.history[0].prompt_label, "Active question");
+        assert_eq!(done.history[0].answer, "Active answer");
+    }
+
+    #[test]
+    fn see_phone_retry_resends_after_stop_and_panic_erases_it() {
+        let ctrl = AiController::new(Arc::new(FakeKeyStore::default()));
+        let phone_bytes = vec![0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9];
+
+        let (h1, _) = ctrl.start_see_phone(phone_bytes.clone()).unwrap();
+        assert_eq!(h1.kind, "phone");
+        assert_eq!(h1.prompt_label, "Phone picture");
+        let after_finish = ctrl
+            .try_finish(
+                &h1,
+                "First phone answer".to_string(),
+                vec![],
+                vec!["Phone".to_string()],
+                true,
+            )
+            .unwrap();
+        assert!(after_finish.can_retry);
+        assert_eq!(after_finish.history[0].tags, vec!["Phone"]);
+
+        // Even after phone Stop, Retry may resend the last phone picture.
+        let (h_retry, last, _) = ctrl.start_retry().unwrap();
+        assert_eq!(h_retry.kind, "phone");
+        assert_eq!(h_retry.prompt_label, "Phone picture");
+        assert_eq!(last, LastInput::PhoneImage(phone_bytes));
+
+        // Panic cancels active retry, erases stored phone image, and blocks future Retry.
+        let after_panic = ctrl.panic_reset();
+        assert!(h_retry.token.is_cancelled());
+        assert!(!after_panic.can_retry);
+        assert!(after_panic.history_collapsed);
+        assert_eq!(ctrl.start_retry().unwrap_err(), WallyError::NothingToRetry);
+        assert!(ctrl
+            .try_finish(
+                &h_retry,
+                "LATE PHONE ANSWER".to_string(),
+                vec![],
+                vec!["Phone".to_string()],
+                true
+            )
+            .is_none());
+    }
+
+    #[test]
+    fn see_phone_cancel_discards_partial_and_keeps_retry() {
+        let ctrl = AiController::new(Arc::new(FakeKeyStore::default()));
+        let phone_bytes = vec![0xFF, 0xD8, 0xAA, 0xBB, 0xFF, 0xD9];
+
+        let (h1, _) = ctrl.start_see_phone(phone_bytes.clone()).unwrap();
+        ctrl.try_append_delta(&h1, "PARTIAL PHONE").unwrap();
+
+        let after_cancel = ctrl.cancel();
+        assert!(!after_cancel.busy);
+        assert!(h1.token.is_cancelled());
+        assert_eq!(after_cancel.streaming_text, "");
+        assert!(after_cancel.history.is_empty());
+        assert!(after_cancel.can_retry);
+
+        // Late chunk from cancelled request is rejected.
+        assert!(ctrl.try_append_delta(&h1, "LATE").is_none());
+
+        // Retry still has the exact phone picture bytes.
+        let (_h2, last, _) = ctrl.start_retry().unwrap();
+        assert_eq!(last, LastInput::PhoneImage(phone_bytes));
+    }
+
+    #[test]
+    fn fake_server_see_phone_uses_vision_and_tags_phone() {
+        let ks = Arc::new(FakeKeyStore::default());
+        ks.set(KeyProvider::Groq, 1, "vision-ok").unwrap();
+        let ctrl = Arc::new(AiController::new(ks));
+        let body_seen = Arc::new(Mutex::new(String::new()));
+        let body_ref = Arc::clone(&body_seen);
+        let phone_bytes = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9];
+
+        let rt = ctrl.runtime_handle();
+        let url = rt.block_on(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = vec![0u8; 65536];
+                    if let Ok(n) = sock.read(&mut buf).await {
+                        *body_ref.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+                    }
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(groq_sse("Phone answer: 42.").as_bytes()).await;
+                    let _ = sock.write_all(b"data: [DONE]\n\n").await;
+                }
+            });
+            format!("http://{addr}")
+        });
+
+        ctrl.set_endpoints(ProviderEndpoints {
+            groq_base_url: Some(url),
+            gemini_base_url: None,
+            first_token_timeout: Duration::from_secs(5),
+            operation_deadline: Duration::from_secs(10),
+        });
+
+        let (h, _) = ctrl.start_see_phone(phone_bytes).unwrap();
+        rt.block_on(Arc::clone(&ctrl).execute_see_phone(
+            h,
+            vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9],
+            ai_cfg(WebMode::Never, ""),
+            |_| {},
+        ));
+
+        let snap = ctrl.snapshot();
+        assert_eq!(snap.error, None);
+        assert_eq!(snap.history.len(), 1);
+        assert_eq!(snap.history[0].kind, "phone");
+        assert_eq!(snap.history[0].prompt_label, "Phone picture");
+        assert_eq!(snap.history[0].tags, vec!["Phone"]);
+        assert_eq!(snap.history[0].answer, "Phone answer: 42.");
+
+        let raw_req = body_seen.lock().unwrap();
+        assert!(raw_req.contains("data:image/jpeg;base64,"));
+        assert!(raw_req.contains("This is my phone screen."));
     }
 }

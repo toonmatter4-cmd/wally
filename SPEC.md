@@ -60,6 +60,7 @@ Cancel appears automatically while an AI request is running.
 - Any held touch is released automatically on release outside the picture, Control off, rotation, Freeze, Hide, Collapse, tab switch, Panic, and Quit. On disconnect, touch state is cleared.
 - Scroll buttons work whether Control phone is on or off.
 - Freeze stays on when switching tabs. **While frozen, no tap, swipe or wheel goes to the phone, and clicks on the picture pass through.**
+- **If the phone disconnects or starts reconnecting, the picture on screen is cleared and Freeze turns off**, so what you see always matches what `See phone` can send.
 - **Fast / Clear** quick toggle switches between Fast and Clear only; Balanced stays in Settings.
 - From Sally: auto-invert of bright screens, dark cutoff, backing strength, edge trim, quality modes (quality mode changes apply immediately while mirroring).
 - No phone audio. No keyboard typing to the phone. Phone clipboard is never synced with the laptop.
