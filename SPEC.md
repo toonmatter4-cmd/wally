@@ -29,10 +29,11 @@ Source code to port from: `reference/sally` and `reference/tally`.
 - Sliders: background opacity and text size.
 - Works at Windows display scaling 100%, 125% and 150%.
 - Tray icon: left-click restores Wally directly. Right-click shows the normal Windows menu (Show, Settings, Quit), which may be visible in a screen share. This is the one exception to "every popup is hidden".
+- `Ctrl+Alt+I` restores Wally after Hide or Panic without taking focus or restarting anything (same as left-clicking the tray icon).
 
 ## 3. Top bar, side bar, collapse
 **Top bar:** drag area, `Phone` | `AI` tabs, See-through, small `▾` Display panel button (See-through / Solid, opacity slider, text size slider, side bar left/right), Collapse, Settings, Hide, Panic.
-- Only the top bar shrinks when the mouse is away and expands on hover. The side bar stays visible. Tabs, the Meeting indicator and Panic stay visible.
+- Only the top bar extra options and side bar buttons hide by default and appear on hover (both can be set to Always visible in Settings → General). Tabs, the Meeting indicator and Panic stay visible.
 - Switching tabs never disconnects the phone or cancels an AI request.
 
 **Side bar:** left or right (user's choice). The user picks which buttons appear, separately for each tab. No button may be cut off when the window is small.
@@ -53,15 +54,16 @@ Cancel appears automatically while an AI request is running.
 - The installer includes what is needed (`adb.exe`, its DLLs, `scrcpy-server`). Users download nothing else.
 - Wi-Fi pairing is in Settings.
 - Phone picker when more than one phone is connected. Auto-reconnect as in Sally.
-- Portrait and landscape; resize freely and the picture keeps its proportions (re-fits when the phone rotates). Empty margins are click-through.
+- Portrait and landscape; resize freely and the picture keeps its proportions (re-fits when the phone rotates). Minimize empty space around the phone picture; any empty margins are click-through.
+- Separate **Phone picture opacity** control (`20–100%`) dims only the phone picture while keeping buttons crisp.
 - **Control phone is off at every start.** Off: clicks on the picture go to the app behind. On: tap, swipe and wheel go to the phone.
 - Scroll buttons work whether Control phone is on or off.
 - Freeze stays on when switching tabs.
-- From Sally: auto-invert of bright screens, dark cutoff, backing strength, edge trim, quality modes.
+- From Sally: auto-invert of bright screens, dark cutoff, backing strength, edge trim, quality modes (quality mode changes apply immediately while mirroring).
 - No phone audio. No keyboard typing to the phone.
 
 ## 5. AI tab
-- **Meeting on/off:** buffers system audio in memory. A visible indicator shows while buffering. Off wipes the buffer. The microphone is never opened.
+- **Meeting on/off:** buffers system audio in memory. A visible indicator shows while buffering. Off wipes the buffer. If the laptop sleeps with Meeting on, Meeting turns off automatically and wipes the audio buffer. The microphone is never opened.
 - **Listen:** answers from the last 45 seconds (setting: 15 to 120). If Meeting is off, say so.
 - **See:** captures the whole monitor under the mouse cursor.
 - **See phone:** sends the current phone picture (the frozen one if frozen) to the vision model, then switches to the AI tab. If no phone is connected, say so.
@@ -82,13 +84,13 @@ Top bar button and `Ctrl+Alt+B`. It must work from every state and never wait on
 5. Disconnect the phone; clear the picture and held frame; turn Control off.
 6. Reset the follow-up context. Keep completed answers in memory, **collapsed** until "Show history" is clicked.
 
-Restore from the tray. Wally comes back in the state it was in before Panic (pill or window). **Nothing restarts automatically.** Do not port Sally's reconnect-after-panic behaviour.
+Restore from the tray or press `Ctrl+Alt+I`. Wally comes back in the state it was in before Panic (pill or window). **Nothing restarts automatically.** Do not port Sally's reconnect-after-panic behaviour.
 
 ## 7. Settings and first run
 - Wizard: privacy note, choose features (Phone, AI), then only the steps for those: Groq key (Gemini optional) with Save & Test, phone setup, Zoom setting, pre-meeting check.
 - Keys are stored in Windows Credential Manager.
 - Settings: keys, models, profiles, display, audio, phone, side bar buttons, hotkeys, pre-meeting check, logs, about.
-- Hotkeys: only Panic is on by default. All others are optional and editable. Warn if a hotkey cannot be registered.
+- Hotkeys: only Panic (`Ctrl+Alt+B`) and Show (`Ctrl+Alt+I`) are on by default. All others are optional and editable. Warn if a hotkey cannot be registered.
 - Settings window is also hidden from capture.
 - Update check: notify only, using the `wally` repo's releases.
 

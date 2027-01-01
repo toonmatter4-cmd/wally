@@ -3,5 +3,8 @@
   "identifier": "settings",
   "description": "Capability for the Wally Settings window",
   "windows": ["settings"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging"
+  ]
 }

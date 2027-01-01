@@ -7,6 +7,7 @@ pub mod hit_test;
 pub mod hotkeys;
 pub mod keystore;
 pub mod overlay;
+pub mod phone;
 pub mod profiles;
 pub mod prompt_builder;
 pub mod providers;

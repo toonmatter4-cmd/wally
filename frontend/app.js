@@ -4,10 +4,12 @@
   var tauri = window.__TAURI__;
   var invoke = tauri.core.invoke;
   var listen = tauri.event.listen;
+  var Channel = tauri.core.Channel;
   var appWindow = tauri.window.getCurrentWindow();
   var toPhysicalRects = window.WallyGeometry.toPhysicalRects;
   var scrollbarStripRect = window.WallyGeometry.scrollbarStripRect;
   var layout = window.WallyLayout;
+  var P = window.WallyProtocol;
 
   var frame = document.getElementById('frame');
   var topbar = document.getElementById('topbar');
@@ -26,15 +28,26 @@
   var opacitySlider = document.getElementById('opacity-slider');
   var opacityVal = document.getElementById('opacity-val');
   var opacityHint = document.getElementById('opacity-hint');
+  var phoneOpacitySlider = document.getElementById('phone-opacity-slider');
+  var phoneOpacityVal = document.getElementById('phone-opacity-val');
   var textSizeSlider = document.getElementById('text-size-slider');
   var textSizeVal = document.getElementById('text-size-val');
   var sideLeftBtn = document.getElementById('side-left');
   var sideRightBtn = document.getElementById('side-right');
+  var sidebarHandle = document.getElementById('sidebar-handle');
+  var handleChev = document.getElementById('handle-chev');
   var sidebar = document.getElementById('sidebar');
   var aiPane = document.getElementById('ai-pane');
   var phonePane = document.getElementById('phone-pane');
+  var phoneDot = document.getElementById('phone-dot');
+  var phoneStatusText = document.getElementById('phone-status-text');
+  var phoneDeviceBar = document.getElementById('phone-device-bar');
+  var phoneStage = document.getElementById('phone-stage');
+  var phoneCanvas = document.getElementById('phone-canvas');
+  var phoneEmptyLabel = document.getElementById('phone-empty-label');
   var questionInput = document.getElementById('question-input');
   var sendBtn = document.getElementById('send-btn');
+  var protectWarning = document.getElementById('protect-warning');
   var noticeBox = document.getElementById('notice-box');
   var hotkeyWarning = document.getElementById('hotkey-warning');
   var aiError = document.getElementById('ai-error');
@@ -44,22 +57,54 @@
   var streamingBody = document.getElementById('streaming-body');
   var showHistoryBtn = document.getElementById('show-history-btn');
   var historyScroll = document.getElementById('history-scroll');
-  var diagFlags = document.getElementById('diag-flags');
-  var diagGeom = document.getElementById('diag-geom');
-  var diagError = document.getElementById('diag-error');
   var pill = document.getElementById('pill');
   var pillTab = document.getElementById('pill-tab');
+  var meetingBadge = document.getElementById('meeting-badge');
   var meetingDot = document.getElementById('meeting-dot');
   var meetingLabel = document.getElementById('meeting-label');
+  var pillMeetingBadge = document.getElementById('pill-meeting-badge');
   var pillMeetingDot = document.getElementById('pill-meeting-dot');
   var pillMeetingLabel = document.getElementById('pill-meeting-label');
   var expandBtn = document.getElementById('expand-btn');
   var pillPanicBtn = document.getElementById('pill-panic-btn');
 
+  // Crisp inline SVG icons (zero external network requests)
+  var ICONS = {
+    meeting: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="6" y="2" width="4" height="7.5" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.2"/></svg>',
+    listen: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 8h2l1.6-4L8 12l2-6 1.5 2H14"/></svg>',
+    see: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="2" y="2.8" width="12" height="8.2" rx="1.5"/><path d="M5.5 13.2h5"/></svg>',
+    seePhone: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4.5" y="1.8" width="7" height="12.4" rx="1.6"/><circle cx="8" cy="11.8" r="0.6" fill="currentColor"/></svg>',
+    retry: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.6L13 6"/><path d="M13 2.8V6H9.8"/></svg>',
+    cancel: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+    clearHistory: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 4.2h10M6 4.2V2.6h4v1.6M4.8 4.2l.7 9.2h5l.7-9.2"/></svg>',
+    newTopic: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>',
+    startStop: '<svg viewBox="0 0 16 16" fill="currentColor"><polygon points="5,3.2 12.5,8 5,12.8"/></svg>',
+    stop: '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="4" y="4" width="8" height="8" rx="1.5"/></svg>',
+    freeze: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 2v12M2 8h12M3.8 3.8l8.4 8.4M12.2 3.8l-8.4 8.4"/></svg>',
+    scrollUp: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg>',
+    scrollDown: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>',
+    scrollLeft: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4L6 8l4 4"/></svg>',
+    scrollRight: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>',
+    controlPhone: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5a2.5 2.5 0 0 1 2.5 2.5v2M8 5.2v8M5.8 7.5a2.2 2.2 0 1 1 4.4 0"/></svg>',
+    fastClear: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 1.8L3.8 9H8l-1 5.2L12.2 7H8l1-5.2z"/></svg>'
+  };
+
   var settings = {
     activeTab: 'ai',
-    look: { mode: 'seethrough', opacityPercent: 88, textSizePercent: 100 },
-    sideBar: { side: 'right', aiButtons: [], phoneButtons: [] }
+    look: { mode: 'seethrough', opacityPercent: 72, textSizePercent: 100, topBarAutoHide: true },
+    sideBar: { side: 'right', autoHide: true, aiButtons: [], phoneButtons: [] },
+    phone: {
+      preferredSerial: null,
+      qualityMode: 'balanced',
+      pictureOpacity: 92,
+      autoInvert: true,
+      darkCutoff: 18,
+      backingPercent: 35,
+      trimTop: 0,
+      trimBottom: 0,
+      trimLeft: 0,
+      trimRight: 0
+    }
   };
   var aiState = {
     busy: false,
@@ -73,10 +118,440 @@
     followUpCount: 0
   };
   var meetingStatus = { state: 'off', bufferSec: 0, bufferCapSec: 45, level: 0 };
+  var phoneStatus = {
+    state: 'disconnected',
+    message: 'Ready',
+    deviceName: '',
+    devices: [],
+    running: false,
+    frozen: false,
+    controlOn: false,
+    qualityMode: 'balanced',
+    videoSize: [0, 0],
+    streamGen: 0
+  };
+  var phoneRunning = false;
+  var phoneActiveGen = -1;
+  var phoneDecoder = null;
+  var phoneCodec = 'avc1.42E01F';
+  var phoneSpsPps = null;
+  var phoneNeedsKey = true;
+  var phonePendingFrame = null;
+  var phoneFrozenFrame = null;
+  var phoneHasFrame = false;
+  var phoneLastFrameSize = { w: 0, h: 0 };
+  var phoneRafScheduled = false;
+  var phoneAutoInverted = false;
+  var phoneFlipCandidateSince = 0;
+  var phoneLastLumaSampleMs = 0;
+  var lastRenderedSidebarKey = '';
+  var lastRenderedDevicesKey = '';
+  var lastRenderedHistoryKey = '';
+  var sidebarButtonEls = {};
+  var phoneProbeCanvas = document.createElement('canvas');
+  phoneProbeCanvas.width = 16;
+  phoneProbeCanvas.height = 16;
+  var phoneProbeCtx = phoneProbeCanvas.getContext('2d', { willReadFrequently: true });
+  var phoneGl = phoneCanvas.getContext('webgl2', {
+    alpha: true,
+    antialias: false,
+    desynchronized: true,
+    powerPreference: 'high-performance'
+  });
+  var phoneGlTex = null;
+  var uSeeThrough = null;
+  var uCutoff = null;
+  var uBacking = null;
+  var uInvert = null;
+  var uCrop = null;
+
+  (function initPhoneGL() {
+    if (!phoneGl) return;
+    var vsSrc =
+      'attribute vec2 a_pos; varying vec2 v_uv;' +
+      'void main(){ v_uv = vec2(a_pos.x*0.5+0.5, 0.5-a_pos.y*0.5); gl_Position = vec4(a_pos,0.0,1.0); }';
+    var fsSrc =
+      'precision mediump float;' +
+      'varying vec2 v_uv;' +
+      'uniform sampler2D u_tex;' +
+      'uniform float u_see_through;' +
+      'uniform float u_cutoff;' +
+      'uniform float u_backing;' +
+      'uniform float u_invert;' +
+      'uniform vec4 u_crop;' +
+      'void main(){' +
+      '  vec2 uv = vec2(mix(u_crop.x, 1.0 - u_crop.z, v_uv.x), mix(u_crop.y, 1.0 - u_crop.w, v_uv.y));' +
+      '  vec3 col = texture2D(u_tex, uv).rgb;' +
+      '  if (u_invert > 0.5) { col = 1.0 - col; }' +
+      '  if (u_see_through > 0.5) {' +
+      '    float luma = dot(col, vec3(0.299, 0.587, 0.114));' +
+      '    float a = smoothstep(u_cutoff * 0.65, u_cutoff + 0.08, luma);' +
+      '    float out_a = clamp(a + (1.0 - a) * u_backing, 0.0, 1.0);' +
+      '    vec3 out_rgb = mix(vec3(0.05, 0.06, 0.08), col, a);' +
+      '    gl_FragColor = vec4(out_rgb * out_a, out_a);' +
+      '  } else {' +
+      '    gl_FragColor = vec4(col, 1.0);' +
+      '  }' +
+      '}';
+    function compile(type, src) {
+      var s = phoneGl.createShader(type);
+      phoneGl.shaderSource(s, src);
+      phoneGl.compileShader(s);
+      return s;
+    }
+    var prog = phoneGl.createProgram();
+    phoneGl.attachShader(prog, compile(phoneGl.VERTEX_SHADER, vsSrc));
+    phoneGl.attachShader(prog, compile(phoneGl.FRAGMENT_SHADER, fsSrc));
+    phoneGl.linkProgram(prog);
+    phoneGl.useProgram(prog);
+
+    uSeeThrough = phoneGl.getUniformLocation(prog, 'u_see_through');
+    uCutoff = phoneGl.getUniformLocation(prog, 'u_cutoff');
+    uBacking = phoneGl.getUniformLocation(prog, 'u_backing');
+    uInvert = phoneGl.getUniformLocation(prog, 'u_invert');
+    uCrop = phoneGl.getUniformLocation(prog, 'u_crop');
+
+    var buf = phoneGl.createBuffer();
+    phoneGl.bindBuffer(phoneGl.ARRAY_BUFFER, buf);
+    phoneGl.bufferData(phoneGl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), phoneGl.STATIC_DRAW);
+    var loc = phoneGl.getAttribLocation(prog, 'a_pos');
+    phoneGl.enableVertexAttribArray(loc);
+    phoneGl.vertexAttribPointer(loc, 2, phoneGl.FLOAT, false, 0, 0);
+
+    phoneGlTex = phoneGl.createTexture();
+    phoneGl.bindTexture(phoneGl.TEXTURE_2D, phoneGlTex);
+    phoneGl.texParameteri(phoneGl.TEXTURE_2D, phoneGl.TEXTURE_WRAP_S, phoneGl.CLAMP_TO_EDGE);
+    phoneGl.texParameteri(phoneGl.TEXTURE_2D, phoneGl.TEXTURE_WRAP_T, phoneGl.CLAMP_TO_EDGE);
+    phoneGl.texParameteri(phoneGl.TEXTURE_2D, phoneGl.TEXTURE_MIN_FILTER, phoneGl.LINEAR);
+    phoneGl.texParameteri(phoneGl.TEXTURE_2D, phoneGl.TEXTURE_MAG_FILTER, phoneGl.LINEAR);
+  })();
+
+  function closeFrozenFrame() {
+    if (phoneFrozenFrame) {
+      try {
+        phoneFrozenFrame.close();
+      } catch (e) {}
+      phoneFrozenFrame = null;
+    }
+  }
+
+  function clearPhoneCanvas() {
+    closeFrozenFrame();
+    phoneHasFrame = false;
+    phoneLastFrameSize = { w: 0, h: 0 };
+    if (phoneGl) {
+      phoneGl.clearColor(0, 0, 0, 0);
+      phoneGl.clear(phoneGl.COLOR_BUFFER_BIT);
+    }
+    syncPhoneEmptyLabel();
+  }
+
+  function syncPhoneEmptyLabel() {
+    var st = phoneStatus || {};
+    var shouldHide = phoneHasFrame || phoneRunning || !!st.running || !!st.frozen || st.state === 'live' || st.state === 'connecting' || st.state === 'reconnecting';
+    phoneEmptyLabel.hidden = shouldHide;
+  }
+
+  function closePhoneDecoder() {
+    if (phonePendingFrame) {
+      phonePendingFrame.close();
+      phonePendingFrame = null;
+    }
+    if (phoneDecoder) {
+      try {
+        if (phoneDecoder.state !== 'closed') phoneDecoder.close();
+      } catch (e) {}
+      phoneDecoder = null;
+    }
+    phoneNeedsKey = true;
+  }
+
+  function updatePhoneAutoInvert(frame) {
+    var cfg = settings.phone || {};
+    if (cfg.autoInvert === false || !phoneProbeCtx) {
+      phoneAutoInverted = false;
+      phoneFlipCandidateSince = 0;
+      return;
+    }
+    var now = performance.now();
+    if (now - phoneLastLumaSampleMs < 400) return;
+    phoneLastLumaSampleMs = now;
+    try {
+      phoneProbeCtx.drawImage(frame, 0, 0, 16, 16);
+      var data = phoneProbeCtx.getImageData(0, 0, 16, 16).data;
+      var sum = 0;
+      for (var i = 0; i < data.length; i += 4) {
+        sum += data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+      }
+      var avg = sum / (256 * 255);
+      var wantFlip = phoneAutoInverted ? avg > 0.55 : avg > 0.72;
+      if (wantFlip !== phoneAutoInverted) {
+        if (phoneFlipCandidateSince === 0) {
+          phoneFlipCandidateSince = now;
+        } else if (now - phoneFlipCandidateSince >= 600) {
+          phoneAutoInverted = wantFlip;
+          phoneFlipCandidateSince = 0;
+        }
+      } else {
+        phoneFlipCandidateSince = 0;
+      }
+    } catch (e) {}
+  }
+
+  function fitPhoneCanvas(fw, fh) {
+    var cw = phoneStage.clientWidth;
+    var ch = phoneStage.clientHeight;
+    if (cw <= 0 || ch <= 0 || fw <= 0 || fh <= 0) return;
+    var dpr = window.devicePixelRatio || 1;
+    var scale = Math.min(cw / fw, ch / fh);
+    var dw = Math.max(1, Math.round(fw * scale));
+    var dh = Math.max(1, Math.round(fh * scale));
+    var bw = Math.max(1, Math.round(dw * dpr));
+    var bh = Math.max(1, Math.round(dh * dpr));
+    if (phoneCanvas.width !== bw || phoneCanvas.height !== bh) {
+      phoneCanvas.width = bw;
+      phoneCanvas.height = bh;
+    }
+    phoneCanvas.style.width = dw + 'px';
+    phoneCanvas.style.height = dh + 'px';
+  }
+
+  function renderPhoneFrame(frame) {
+    if (!frame || !phoneGl) return;
+    updatePhoneAutoInvert(frame);
+    var cfg = settings.phone || {};
+    var cropL = (cfg.trimLeft || 0) / 100;
+    var cropR = (cfg.trimRight || 0) / 100;
+    var cropT = (cfg.trimTop || 0) / 100;
+    var cropB = (cfg.trimBottom || 0) / 100;
+    var fw = frame.displayWidth * Math.max(0.1, 1 - cropL - cropR);
+    var fh = frame.displayHeight * Math.max(0.1, 1 - cropT - cropB);
+    phoneLastFrameSize = { w: fw, h: fh };
+    if (fw > 0 && fh > 0) {
+      fitPhoneCanvas(fw, fh);
+      phoneGl.viewport(0, 0, phoneCanvas.width, phoneCanvas.height);
+      phoneGl.clearColor(0, 0, 0, 0);
+      phoneGl.clear(phoneGl.COLOR_BUFFER_BIT);
+      var seeThrough = settings.look && settings.look.mode === 'solid' ? 0.0 : 1.0;
+      phoneGl.uniform1f(uSeeThrough, seeThrough);
+      phoneGl.uniform1f(uCutoff, (cfg.darkCutoff != null ? cfg.darkCutoff : 18) / 100);
+      phoneGl.uniform1f(uBacking, (cfg.backingPercent != null ? cfg.backingPercent : 35) / 100);
+      phoneGl.uniform1f(uInvert, phoneAutoInverted ? 1.0 : 0.0);
+      phoneGl.uniform4f(uCrop, cropL, cropT, cropR, cropB);
+      phoneGl.bindTexture(phoneGl.TEXTURE_2D, phoneGlTex);
+      phoneGl.texImage2D(phoneGl.TEXTURE_2D, 0, phoneGl.RGBA, phoneGl.RGBA, phoneGl.UNSIGNED_BYTE, frame);
+      var downscaling =
+        frame.displayWidth > phoneCanvas.width * 1.15 ||
+        frame.displayHeight > phoneCanvas.height * 1.15;
+      if (downscaling) {
+        phoneGl.generateMipmap(phoneGl.TEXTURE_2D);
+        phoneGl.texParameteri(phoneGl.TEXTURE_2D, phoneGl.TEXTURE_MIN_FILTER, phoneGl.LINEAR_MIPMAP_LINEAR);
+      } else {
+        phoneGl.texParameteri(phoneGl.TEXTURE_2D, phoneGl.TEXTURE_MIN_FILTER, phoneGl.LINEAR);
+      }
+      phoneGl.texParameteri(phoneGl.TEXTURE_2D, phoneGl.TEXTURE_MAG_FILTER, phoneGl.LINEAR);
+      phoneGl.drawArrays(phoneGl.TRIANGLE_STRIP, 0, 4);
+      phoneHasFrame = true;
+      syncPhoneEmptyLabel();
+    }
+  }
+
+  function drawNewestPhoneFrame() {
+    phoneRafScheduled = false;
+    var frame = phonePendingFrame;
+    phonePendingFrame = null;
+    if (!frame) return;
+    if (!phoneRunning) {
+      frame.close();
+      return;
+    }
+    if (phoneStatus.frozen) {
+      if (!phoneFrozenFrame) {
+        phoneFrozenFrame = frame;
+        renderPhoneFrame(phoneFrozenFrame);
+      } else {
+        frame.close();
+      }
+      return;
+    }
+    renderPhoneFrame(frame);
+    closeFrozenFrame();
+    phoneFrozenFrame = frame;
+  }
+
+  function schedulePhoneDraw(frame) {
+    if (!phoneRunning || (phoneStatus.frozen && phoneFrozenFrame)) {
+      frame.close();
+      return;
+    }
+    if (phonePendingFrame) phonePendingFrame.close();
+    phonePendingFrame = frame;
+    if (!phoneRafScheduled) {
+      phoneRafScheduled = true;
+      requestAnimationFrame(drawNewestPhoneFrame);
+    }
+  }
+
+  async function pickPhoneCodec() {
+    if (typeof VideoDecoder === 'undefined') return null;
+    var candidates = ['avc1.42E01F', 'avc1.420028', 'avc1.4D4028', 'avc1.640028', 'avc1.640033'];
+    for (var i = 0; i < candidates.length; i++) {
+      try {
+        var res = await VideoDecoder.isConfigSupported({ codec: candidates[i], optimizeForLatency: true });
+        if (res.supported) return candidates[i];
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function ensurePhoneDecoder() {
+    if (phoneDecoder && phoneDecoder.state === 'configured') return;
+    closePhoneDecoder();
+    phoneDecoder = new VideoDecoder({
+      output: function (frame) {
+        schedulePhoneDraw(frame);
+      },
+      error: function () {
+        phoneNeedsKey = true;
+      }
+    });
+    phoneDecoder.configure({ codec: phoneCodec, optimizeForLatency: true });
+  }
+
+  function handlePhonePacket(raw) {
+    if (!raw) return;
+    var buf = raw instanceof ArrayBuffer ? raw : raw.buffer ? raw.buffer : null;
+    var msg = P.parseEnvelope(buf);
+    if (!P.shouldAcceptPacket(msg, phoneActiveGen, phoneRunning)) return;
+    if (msg.type === 'session') {
+      phoneNeedsKey = true;
+      return;
+    }
+    if (msg.isConfig) {
+      phoneSpsPps = new Uint8Array(msg.payload);
+      phoneNeedsKey = true;
+      return;
+    }
+    if (phoneNeedsKey) {
+      if (!msg.isKey) return;
+      ensurePhoneDecoder();
+      phoneNeedsKey = false;
+    }
+    if (!phoneDecoder || phoneDecoder.state !== 'configured') return;
+    var data = msg.isKey && phoneSpsPps ? P.concatBytes(phoneSpsPps, msg.payload) : msg.payload;
+    try {
+      phoneDecoder.decode(
+        new EncodedVideoChunk({
+          type: msg.isKey ? 'key' : 'delta',
+          timestamp: msg.ptsUs,
+          data: data
+        })
+      );
+    } catch (e) {
+      phoneNeedsKey = true;
+    }
+  }
+
+  async function startPhoneStream() {
+    var codec = await pickPhoneCodec();
+    if (!codec) {
+      invoke('report_decoder_unsupported_cmd').catch(function () {});
+      return;
+    }
+    phoneCodec = codec;
+    phoneSpsPps = null;
+    phoneNeedsKey = true;
+    phoneRunning = true;
+    var ch = new Channel();
+    ch.onmessage = handlePhonePacket;
+    try {
+      var gen = await invoke('start_phone_stream_cmd', { channel: ch });
+      if (phoneRunning) {
+        phoneActiveGen = gen;
+      }
+    } catch (err) {
+      phoneRunning = false;
+      phoneActiveGen = -1;
+      showNotice(String(err || 'Could not start phone stream.'));
+      renderSideBar();
+    }
+  }
+
+  function stopPhoneStream() {
+    phoneRunning = false;
+    phoneActiveGen = -1;
+    phoneSpsPps = null;
+    phoneHasFrame = false;
+    closeFrozenFrame();
+    closePhoneDecoder();
+    phoneCanvas.classList.remove('dimmed');
+    syncPhoneEmptyLabel();
+    invoke('stop_phone_stream_cmd').catch(function () {});
+    renderSideBar();
+  }
+
+  function formatQualityLabel(mode) {
+    if (mode === 'fast') return 'Fast';
+    if (mode === 'clear') return 'Clear';
+    return 'Balanced';
+  }
+
+  function renderPhoneStatus() {
+    var st = phoneStatus || {};
+    var qLabel = formatQualityLabel(st.qualityMode || (settings.phone && settings.phone.qualityMode));
+    var sizeLabel =
+      Array.isArray(st.videoSize) && st.videoSize[0] > 0 && st.videoSize[1] > 0
+        ? st.videoSize[0] + '×' + st.videoSize[1]
+        : '';
+    var meta = [qLabel, sizeLabel].filter(Boolean).join(' · ');
+    if (st.frozen) {
+      phoneDot.className = 'phone-dot amber';
+      phoneStatusText.textContent = 'FROZEN' + (st.deviceName ? ' · ' + st.deviceName : '') + (meta ? ' · ' + meta : '');
+    } else {
+      phoneDot.className = 'phone-dot ' + P.dotClassForState(st.state);
+      var baseText = st.state === 'live' ? st.deviceName || 'Live' : st.message || 'Disconnected';
+      phoneStatusText.textContent = st.state === 'live' && meta ? baseText + ' · ' + meta : baseText;
+    }
+    phoneCanvas.classList.toggle('dimmed', st.state === 'reconnecting' || st.state === 'disconnected');
+    syncPhoneEmptyLabel();
+    var devs = Array.isArray(st.devices) ? st.devices : [];
+    var devsKey = devs
+      .map(function (d) {
+        return d.serial + ':' + d.label;
+      })
+      .join('|');
+    if (devsKey !== lastRenderedDevicesKey) {
+      lastRenderedDevicesKey = devsKey;
+      phoneDeviceBar.innerHTML = '';
+      if (devs.length > 1) {
+        phoneDeviceBar.hidden = false;
+        for (var i = 0; i < devs.length; i++) {
+          (function (d) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'bar-btn';
+            b.textContent = d.label;
+            b.addEventListener('click', function () {
+              invoke('select_phone_device_cmd', { serial: d.serial }).catch(function () {});
+            });
+            phoneDeviceBar.appendChild(b);
+          })(devs[i]);
+        }
+      } else {
+        phoneDeviceBar.hidden = true;
+      }
+      pushInteractiveRects();
+    }
+    renderSideBar();
+  }
+
   var expandedHeard = {};
   var collapsed = false;
   var displayOpen = false;
   var hoverTopBar = false;
+  var hoverSideBar = false;
+  var sidebarPinned = false;
+  var sidebarHideTimer = null;
   var textInputActive = false;
   var endingByKey = false;
   var noticeTimer = null;
@@ -120,7 +595,6 @@
         domRects.push(nodes[i].getBoundingClientRect());
       }
     }
-    // Add narrow interactive scrollbar strip only when history actually overflows.
     if (settings.activeTab === 'ai' && isVisibleElement(historyScroll)) {
       var strip = scrollbarStripRect(
         historyScroll.getBoundingClientRect(),
@@ -141,7 +615,28 @@
   }
 
   function syncTopBarExpanded() {
-    topbar.classList.toggle('expanded', hoverTopBar || displayOpen);
+    var autoHide = !settings.look || settings.look.topBarAutoHide !== false;
+    frame.classList.toggle('topbar-autohide', autoHide);
+    topbar.classList.toggle('expanded', hoverTopBar || displayOpen || !autoHide);
+    // Keep Display popup positioned directly under the top bar at any size or wrapping!
+    var tbHeight = topbar.getBoundingClientRect().height || 38;
+    displayPanel.style.top = Math.round(tbHeight + 8) + 'px';
+    pushInteractiveRects();
+  }
+
+  function syncSideBarVisibility() {
+    var autoHide = !settings.sideBar || settings.sideBar.autoHide !== false;
+    var isOpen = sidebarPinned || hoverSideBar || !autoHide;
+    var isLeft = settings.sideBar && settings.sideBar.side === 'left';
+    frame.classList.toggle('sidebar-autohide', autoHide);
+    frame.classList.toggle('sidebar-open', isOpen);
+    frame.classList.toggle('sidebar-pinned', autoHide && sidebarPinned);
+    // Point chevron inward when closed, outward when open.
+    if (isLeft) {
+      handleChev.textContent = isOpen ? '‹' : '›';
+    } else {
+      handleChev.textContent = isOpen ? '›' : '‹';
+    }
     pushInteractiveRects();
   }
 
@@ -153,30 +648,41 @@
 
   function applyLook() {
     var mode = settings.look.mode === 'solid' ? 'solid' : 'seethrough';
-    var opacity = Math.max(20, Math.min(100, settings.look.opacityPercent || 88));
+    var opacity = Math.max(20, Math.min(100, settings.look.opacityPercent || 72));
     var textSize = Math.max(85, Math.min(135, settings.look.textSizePercent || 100));
+    var phoneOp = Math.max(
+      20,
+      Math.min(100, settings.phone && settings.phone.pictureOpacity != null ? settings.phone.pictureOpacity : 92)
+    );
 
     var alpha = mode === 'solid' ? 1 : opacity / 100;
     document.documentElement.style.setProperty('--surface-alpha', String(alpha));
     document.documentElement.style.setProperty('--text-scale', String(textSize / 100));
+    document.documentElement.style.setProperty('--phone-opacity', String(phoneOp / 100));
 
     lookToggleBtn.textContent = mode === 'solid' ? 'Solid' : 'See-thru';
+    lookToggleBtn.classList.toggle('active', mode === 'seethrough');
     modeSeethroughBtn.classList.toggle('active', mode === 'seethrough');
     modeSolidBtn.classList.toggle('active', mode === 'solid');
     opacitySlider.value = String(opacity);
     opacitySlider.disabled = mode === 'solid';
     opacityVal.textContent = opacity + '%';
     opacityHint.hidden = mode !== 'solid';
+    phoneOpacitySlider.value = String(phoneOp);
+    phoneOpacityVal.textContent = phoneOp + '%';
     textSizeSlider.value = String(textSize);
     textSizeVal.textContent = textSize + '%';
+    syncTopBarExpanded();
   }
 
   function applySideBarSide() {
     var side = settings.sideBar.side === 'left' ? 'left' : 'right';
     frame.classList.toggle('side-left', side === 'left');
     frame.classList.toggle('side-right', side === 'right');
+    handleChev.textContent = side === 'left' ? '›' : '‹';
     sideLeftBtn.classList.toggle('active', side === 'left');
     sideRightBtn.classList.toggle('active', side === 'right');
+    syncSideBarVisibility();
   }
 
   function handleSideButtonClick(btnDef) {
@@ -198,6 +704,14 @@
       invoke('clear_history_cmd').catch(function () {});
     } else if (btnDef.id === 'newTopic') {
       invoke('new_topic_cmd').catch(function () {});
+    } else if (btnDef.id === 'startStop') {
+      if (phoneRunning || phoneStatus.running) {
+        stopPhoneStream();
+      } else {
+        startPhoneStream();
+      }
+    } else if (btnDef.id === 'freeze') {
+      invoke('toggle_phone_freeze_cmd').catch(function () {});
     }
   }
 
@@ -205,26 +719,78 @@
     var tab = settings.activeTab === 'phone' ? 'phone' : 'ai';
     var configured = tab === 'phone' ? settings.sideBar.phoneButtons : settings.sideBar.aiButtons;
     var buttons = layout.resolveButtons(tab, configured, tab === 'ai' && aiState.busy);
-    sidebar.innerHTML = '';
-    for (var i = 0; i < buttons.length; i++) {
-      (function (btnDef) {
-        var el = document.createElement('button');
-        el.type = 'button';
-        var isMeetingOn = btnDef.id === 'meeting' && meetingStatus.state !== 'off';
-        el.className =
-          btnDef.id === 'cancel'
-            ? 'side-btn side-btn-cancel'
-            : isMeetingOn
-            ? 'side-btn side-btn-meeting-on'
-            : 'side-btn';
-        el.textContent = btnDef.id === 'meeting' ? (isMeetingOn ? 'Meeting: On' : 'Meeting: Off') : btnDef.label;
-        el.addEventListener('click', function () {
-          handleSideButtonClick(btnDef);
-        });
-        sidebar.appendChild(el);
-      })(buttons[i]);
+    var nextKey =
+      tab +
+      ':' +
+      buttons
+        .map(function (b) {
+          return b.id;
+        })
+        .join(',');
+
+    // Only rebuild button elements when the set of button IDs actually changes.
+    if (nextKey !== lastRenderedSidebarKey) {
+      lastRenderedSidebarKey = nextKey;
+      sidebarButtonEls = {};
+      sidebar.innerHTML = '';
+      for (var i = 0; i < buttons.length; i++) {
+        (function (btnDef) {
+          var el = document.createElement('button');
+          el.type = 'button';
+          var iconWrap = document.createElement('span');
+          iconWrap.innerHTML = ICONS[btnDef.id] || '';
+          var labelSpan = document.createElement('span');
+          el.appendChild(iconWrap);
+          el.appendChild(labelSpan);
+          el.addEventListener('click', function () {
+            handleSideButtonClick(btnDef);
+          });
+          sidebarButtonEls[btnDef.id] = { el: el, iconWrap: iconWrap, labelSpan: labelSpan };
+          sidebar.appendChild(el);
+        })(buttons[i]);
+      }
+      pushInteractiveRects();
     }
-    pushInteractiveRects();
+
+    for (var j = 0; j < buttons.length; j++) {
+      var def = buttons[j];
+      var ref = sidebarButtonEls[def.id];
+      if (!ref) continue;
+      var isMeetingOn = def.id === 'meeting' && meetingStatus.state !== 'off';
+      var isPhoneLive = def.id === 'startStop' && (phoneRunning || phoneStatus.running);
+      var isFreezeOn = def.id === 'freeze' && !!phoneStatus.frozen;
+      var isControlOn = def.id === 'controlPhone' && !!phoneStatus.controlOn;
+      var nextClass =
+        def.id === 'cancel'
+          ? 'side-btn side-btn-cancel'
+          : isMeetingOn
+          ? 'side-btn side-btn-meeting-on'
+          : isPhoneLive
+          ? 'side-btn side-btn-live'
+          : isFreezeOn
+          ? 'side-btn side-btn-active'
+          : isControlOn
+          ? 'side-btn side-btn-control-on'
+          : 'side-btn';
+      var nextLabel =
+        def.id === 'meeting'
+          ? isMeetingOn
+            ? 'Meeting: On'
+            : 'Meeting: Off'
+          : def.id === 'startStop'
+          ? isPhoneLive
+            ? 'Stop'
+            : 'Start'
+          : def.id === 'freeze'
+          ? isFreezeOn
+            ? 'Unfreeze'
+            : 'Freeze'
+          : def.label;
+      var nextIcon = def.id === 'startStop' ? (isPhoneLive ? ICONS.stop : ICONS.startStop) : null;
+      if (nextIcon && ref.iconWrap.innerHTML !== nextIcon) ref.iconWrap.innerHTML = nextIcon;
+      if (ref.el.className !== nextClass) ref.el.className = nextClass;
+      if (ref.labelSpan.textContent !== nextLabel) ref.labelSpan.textContent = nextLabel;
+    }
   }
 
   function copyViaRust(text, btnEl, defaultLabel) {
@@ -278,115 +844,127 @@
       historyScroll.hidden = false;
     }
 
-    historyScroll.innerHTML = '';
-    if (!aiState.historyCollapsed) {
-      for (var i = 0; i < aiState.history.length; i++) {
-        (function (item) {
-          var card = document.createElement('div');
-          card.className = 'answer-card';
+    var historyKey =
+      (aiState.historyCollapsed ? 'C' : 'O') +
+      '|' +
+      aiState.history
+        .map(function (it) {
+          return it.id + ':' + (expandedHeard[it.id] ? '1' : '0') + ':' + (it.answer || '').length;
+        })
+        .join(',');
 
-          var head = document.createElement('div');
-          head.className = 'card-head';
+    if (historyKey !== lastRenderedHistoryKey) {
+      lastRenderedHistoryKey = historyKey;
+      historyScroll.innerHTML = '';
+      if (!aiState.historyCollapsed) {
+        for (var i = 0; i < aiState.history.length; i++) {
+          (function (item) {
+            var card = document.createElement('div');
+            card.className = 'answer-card';
 
-          var tags = Array.isArray(item.tags) ? item.tags : [];
-          var usedNoWeb = false;
-          for (var t = 0; t < tags.length; t++) {
-            var tagEl = document.createElement('span');
-            if (tags[t] === 'no web') {
-              usedNoWeb = true;
-              tagEl.className = 'card-tag card-tag-warn';
-            } else {
-              tagEl.className = 'card-tag';
+            var head = document.createElement('div');
+            head.className = 'card-head';
+
+            var tags = Array.isArray(item.tags) ? item.tags : [];
+            var usedNoWeb = false;
+            for (var t = 0; t < tags.length; t++) {
+              var tagEl = document.createElement('span');
+              if (tags[t] === 'no web') {
+                usedNoWeb = true;
+                tagEl.className = 'card-tag card-tag-warn';
+              } else {
+                tagEl.className = 'card-tag';
+              }
+              tagEl.textContent = tags[t];
+              head.appendChild(tagEl);
             }
-            tagEl.textContent = tags[t];
-            head.appendChild(tagEl);
-          }
 
-          var promptEl = document.createElement('span');
-          promptEl.className = 'card-prompt';
-          promptEl.textContent = item.promptLabel || '';
-          head.appendChild(promptEl);
+            var promptEl = document.createElement('span');
+            promptEl.className = 'card-prompt';
+            promptEl.textContent = item.promptLabel || '';
+            head.appendChild(promptEl);
 
-          var copyBtn = document.createElement('button');
-          copyBtn.type = 'button';
-          copyBtn.className = 'copy-btn';
-          copyBtn.setAttribute('data-interactive', 'true');
-          copyBtn.textContent = 'Copy';
-          copyBtn.addEventListener('click', function () {
-            copyViaRust(item.answer || '', copyBtn, 'Copy');
-          });
-          head.appendChild(copyBtn);
-          card.appendChild(head);
-
-          if (usedNoWeb) {
-            var noWebNote = document.createElement('div');
-            noWebNote.className = 'no-web-note';
-            noWebNote.textContent = 'Web search was not used.';
-            card.appendChild(noWebNote);
-          }
-
-          if (item.heard) {
-            var heardWrap = document.createElement('div');
-            heardWrap.className = 'heard-wrap';
-            var isOpen = !!expandedHeard[item.id];
-            var heardBtn = document.createElement('button');
-            heardBtn.type = 'button';
-            heardBtn.className = 'heard-toggle';
-            heardBtn.setAttribute('data-interactive', 'true');
-            heardBtn.textContent = isOpen ? 'Heard ▾' : 'Heard ▸';
-            var heardText = document.createElement('div');
-            heardText.className = 'heard-text';
-            heardText.textContent = item.heard;
-            heardText.hidden = !isOpen;
-            heardBtn.addEventListener('click', function () {
-              expandedHeard[item.id] = !expandedHeard[item.id];
-              renderAiState();
+            var copyBtn = document.createElement('button');
+            copyBtn.type = 'button';
+            copyBtn.className = 'copy-btn';
+            copyBtn.setAttribute('data-interactive', 'true');
+            copyBtn.textContent = 'Copy';
+            copyBtn.addEventListener('click', function () {
+              copyViaRust(item.answer || '', copyBtn, 'Copy');
             });
-            heardWrap.appendChild(heardBtn);
-            heardWrap.appendChild(heardText);
-            card.appendChild(heardWrap);
-          }
+            head.appendChild(copyBtn);
+            card.appendChild(head);
 
-          var bodyEl = document.createElement('div');
-          bodyEl.className = 'card-body';
-          bodyEl.textContent = item.answer || '';
-          card.appendChild(bodyEl);
-
-          var sources = Array.isArray(item.sources) ? item.sources : [];
-          if (sources.length > 0) {
-            var srcList = document.createElement('div');
-            srcList.className = 'sources-list';
-            for (var s = 0; s < sources.length; s++) {
-              (function (url) {
-                var row = document.createElement('div');
-                row.className = 'source-row';
-                var addr = document.createElement('span');
-                addr.className = 'source-url';
-                addr.textContent = url;
-                row.appendChild(addr);
-
-                var copyLinkBtn = document.createElement('button');
-                copyLinkBtn.type = 'button';
-                copyLinkBtn.className = 'copy-btn';
-                copyLinkBtn.setAttribute('data-interactive', 'true');
-                copyLinkBtn.textContent = 'Copy link';
-                copyLinkBtn.addEventListener('click', function () {
-                  copyViaRust(url, copyLinkBtn, 'Copy link');
-                });
-                row.appendChild(copyLinkBtn);
-                srcList.appendChild(row);
-              })(sources[s]);
+            if (usedNoWeb) {
+              var noWebNote = document.createElement('div');
+              noWebNote.className = 'no-web-note';
+              noWebNote.textContent = 'Web search was not used.';
+              card.appendChild(noWebNote);
             }
-            card.appendChild(srcList);
-          }
 
-          historyScroll.appendChild(card);
-        })(aiState.history[i]);
+            if (item.heard) {
+              var heardWrap = document.createElement('div');
+              heardWrap.className = 'heard-wrap';
+              var isOpen = !!expandedHeard[item.id];
+              var heardBtn = document.createElement('button');
+              heardBtn.type = 'button';
+              heardBtn.className = 'heard-toggle';
+              heardBtn.setAttribute('data-interactive', 'true');
+              heardBtn.textContent = isOpen ? 'Heard ▾' : 'Heard ▸';
+              var heardText = document.createElement('div');
+              heardText.className = 'heard-text';
+              heardText.textContent = item.heard;
+              heardText.hidden = !isOpen;
+              heardBtn.addEventListener('click', function () {
+                expandedHeard[item.id] = !expandedHeard[item.id];
+                renderAiState();
+              });
+              heardWrap.appendChild(heardBtn);
+              heardWrap.appendChild(heardText);
+              card.appendChild(heardWrap);
+            }
+
+            var bodyEl = document.createElement('div');
+            bodyEl.className = 'card-body';
+            bodyEl.textContent = item.answer || '';
+            card.appendChild(bodyEl);
+
+            var sources = Array.isArray(item.sources) ? item.sources : [];
+            if (sources.length > 0) {
+              var srcList = document.createElement('div');
+              srcList.className = 'sources-list';
+              for (var s = 0; s < sources.length; s++) {
+                (function (url) {
+                  var row = document.createElement('div');
+                  row.className = 'source-row';
+                  var addr = document.createElement('span');
+                  addr.className = 'source-url';
+                  addr.textContent = url;
+                  row.appendChild(addr);
+
+                  var copyLinkBtn = document.createElement('button');
+                  copyLinkBtn.type = 'button';
+                  copyLinkBtn.className = 'copy-btn';
+                  copyLinkBtn.setAttribute('data-interactive', 'true');
+                  copyLinkBtn.textContent = 'Copy link';
+                  copyLinkBtn.addEventListener('click', function () {
+                    copyViaRust(url, copyLinkBtn, 'Copy link');
+                  });
+                  row.appendChild(copyLinkBtn);
+                  srcList.appendChild(row);
+                })(sources[s]);
+              }
+              card.appendChild(srcList);
+            }
+
+            historyScroll.appendChild(card);
+          })(aiState.history[i]);
+        }
       }
+      pushInteractiveRects();
     }
 
     renderSideBar();
-    pushInteractiveRects();
   }
 
   function applyShellState() {
@@ -405,6 +983,9 @@
   }
 
   function saveLook() {
+    if (phoneFrozenFrame) {
+      renderPhoneFrame(phoneFrozenFrame);
+    }
     invoke('update_look_cmd', { look: settings.look })
       .then(function (updated) {
         if (updated) settings = updated;
@@ -412,6 +993,15 @@
       .catch(function () {});
   }
 
+  function savePhoneOpacity() {
+    invoke('update_phone_settings_cmd', { payload: settings.phone })
+      .then(function (updated) {
+        if (updated) settings = updated;
+      })
+      .catch(function () {});
+  }
+
+  // Hover logic for top bar extra row
   topbar.addEventListener('mouseenter', function () {
     hoverTopBar = true;
     syncTopBarExpanded();
@@ -420,6 +1010,48 @@
     hoverTopBar = false;
     syncTopBarExpanded();
   });
+
+  // Hover + Click-to-Toggle logic for floating auto-hide side bar.
+  // - Hovering opens temporarily; moving mouse off closes if it wasn't clicked/pinned.
+  // - Clicking the handle pins it open; clicking the handle again closes it.
+  function openSideBarHover() {
+    if (sidebarHideTimer) {
+      clearTimeout(sidebarHideTimer);
+      sidebarHideTimer = null;
+    }
+    if (!hoverSideBar) {
+      hoverSideBar = true;
+      syncSideBarVisibility();
+    }
+  }
+  function scheduleCloseSideBar() {
+    if (sidebarPinned) return;
+    if (sidebarHideTimer) clearTimeout(sidebarHideTimer);
+    sidebarHideTimer = setTimeout(function () {
+      if (sidebarPinned) return;
+      hoverSideBar = false;
+      syncSideBarVisibility();
+    }, 220);
+  }
+  sidebarHandle.addEventListener('click', function (e) {
+    e.stopPropagation();
+    if (sidebarHideTimer) {
+      clearTimeout(sidebarHideTimer);
+      sidebarHideTimer = null;
+    }
+    if (sidebarPinned) {
+      sidebarPinned = false;
+      hoverSideBar = false;
+    } else {
+      sidebarPinned = true;
+      hoverSideBar = true;
+    }
+    syncSideBarVisibility();
+  });
+  sidebarHandle.addEventListener('mouseenter', openSideBarHover);
+  sidebarHandle.addEventListener('mouseleave', scheduleCloseSideBar);
+  sidebar.addEventListener('mouseenter', openSideBarHover);
+  sidebar.addEventListener('mouseleave', scheduleCloseSideBar);
 
   dragRow.addEventListener('mousedown', function (e) {
     if (e.button !== 0 || e.target.closest('button, input')) return;
@@ -458,6 +1090,8 @@
   });
 
   collapseBtn.addEventListener('click', function () {
+    sidebarPinned = false;
+    hoverSideBar = false;
     collapsed = true;
     applyShellState();
     invoke('set_collapsed_cmd', { collapsed: true }).catch(function () {});
@@ -475,6 +1109,8 @@
   });
 
   hideBtn.addEventListener('click', function () {
+    sidebarPinned = false;
+    hoverSideBar = false;
     setDisplayPanelOpen(false);
     invoke('hide_overlay_cmd').catch(function () {});
   });
@@ -504,10 +1140,17 @@
   });
 
   opacitySlider.addEventListener('input', function () {
-    settings.look.opacityPercent = Number(opacitySlider.value) || 88;
+    settings.look.opacityPercent = Number(opacitySlider.value) || 72;
     applyLook();
   });
   opacitySlider.addEventListener('change', saveLook);
+
+  phoneOpacitySlider.addEventListener('input', function () {
+    if (!settings.phone) settings.phone = {};
+    settings.phone.pictureOpacity = Number(phoneOpacitySlider.value) || 92;
+    applyLook();
+  });
+  phoneOpacitySlider.addEventListener('change', savePhoneOpacity);
 
   textSizeSlider.addEventListener('input', function () {
     settings.look.textSizePercent = Number(textSizeSlider.value) || 100;
@@ -519,14 +1162,12 @@
   sideLeftBtn.addEventListener('click', function () {
     settings.sideBar.side = 'left';
     applySideBarSide();
-    pushInteractiveRects();
     invoke('set_side_bar_side_cmd', { side: 'left' }).catch(function () {});
   });
 
   sideRightBtn.addEventListener('click', function () {
     settings.sideBar.side = 'right';
     applySideBarSide();
-    pushInteractiveRects();
     invoke('set_side_bar_side_cmd', { side: 'right' }).catch(function () {});
   });
 
@@ -627,6 +1268,7 @@
     if (payload.activeTab) settings.activeTab = payload.activeTab;
     if (typeof payload.collapsed === 'boolean') collapsed = payload.collapsed;
     applyShellState();
+    pushInteractiveRects();
   }).catch(function () {});
 
   listen('settings_changed', function (event) {
@@ -635,6 +1277,10 @@
       applyLook();
       applySideBarSide();
       applyShellState();
+      if (phoneFrozenFrame) {
+        renderPhoneFrame(phoneFrozenFrame);
+      }
+      renderPhoneStatus();
     }
   }).catch(function () {});
 
@@ -654,9 +1300,11 @@
     var st = meetingStatus || { state: 'off', bufferSec: 0 };
     var dotClass = 'meeting-dot';
     var label = 'Off';
+    var isLive = false;
     if (st.state === 'capturing') {
       dotClass = 'meeting-dot live';
       label = 'Live ' + (st.bufferSec || 0) + 's';
+      isLive = true;
     } else if (st.state === 'starting') {
       dotClass = 'meeting-dot starting';
       label = 'Starting…';
@@ -667,6 +1315,8 @@
       dotClass = 'meeting-dot lost';
       label = 'Lost';
     }
+    meetingBadge.classList.toggle('is-live', isLive);
+    pillMeetingBadge.classList.toggle('is-live', isLive);
     meetingDot.className = dotClass;
     meetingLabel.textContent = label;
     pillMeetingDot.className = dotClass;
@@ -681,13 +1331,50 @@
     }
   }).catch(function () {});
 
+  listen('phone_status', function (event) {
+    if (event.payload) {
+      var prevState = phoneStatus.state;
+      phoneStatus = event.payload;
+      phoneRunning = !!phoneStatus.running;
+      if (phoneRunning && typeof phoneStatus.streamGen === 'number') {
+        phoneActiveGen = phoneStatus.streamGen;
+      } else if (!phoneRunning) {
+        phoneActiveGen = -1;
+      }
+      if (phoneStatus.state === 'reconnecting' && prevState !== 'reconnecting') {
+        phoneNeedsKey = true;
+      }
+      renderPhoneStatus();
+    }
+  }).catch(function () {});
+
+  listen('phone_panic_clear', function () {
+    phoneRunning = false;
+    phoneActiveGen = -1;
+    phoneSpsPps = null;
+    phoneStatus.running = false;
+    phoneStatus.frozen = false;
+    phoneStatus.controlOn = false;
+    closePhoneDecoder();
+    clearPhoneCanvas();
+    renderPhoneStatus();
+  }).catch(function () {});
+
   listen('panic', function () {
     expandedHeard = {};
     meetingStatus = { state: 'off', bufferSec: 0, bufferCapSec: 45, level: 0 };
     renderMeetingStatus();
+    phoneRunning = false;
+    phoneActiveGen = -1;
+    phoneSpsPps = null;
+    closePhoneDecoder();
+    clearPhoneCanvas();
     setDisplayPanelOpen(false);
     hoverTopBar = false;
+    hoverSideBar = false;
+    sidebarPinned = false;
     syncTopBarExpanded();
+    syncSideBarVisibility();
     showNotice('');
     questionInput.value = '';
     if (document.activeElement === questionInput) {
@@ -702,26 +1389,13 @@
 
   function renderDiag(d) {
     if (!d) return;
-    var protectText = d.protected && d.affinity === 17 ? 'hidden' : 'EXPOSED(' + d.affinity + ')';
-    var focusText = d.textInputActive ? 'typing' : d.noActivate ? 'no-focus' : 'FOCUS!';
-    var tabText = d.toolWindow ? 'no-AltTab' : 'ALTTAB!';
-    var hitText = d.ignoring ? 'pass' : 'hit';
-    diagFlags.textContent = protectText + ' · ' + focusText + ' · ' + tabText + ' · ' + hitText;
-
-    var w = d.outerSize ? d.outerSize[0] : 0;
-    var h = d.outerSize ? d.outerSize[1] : 0;
-    var pct = Math.round((d.scaleFactor || 1) * 100);
-    var gapText = d.seeThroughGap ? 'gap=ok' : 'gap=no';
-    diagGeom.textContent = w + '×' + h + 'px · ' + pct + '% · ' + gapText;
-
-    if (d.error) {
-      diagError.hidden = false;
-      diagError.textContent = d.error;
+    if (!d.protected || d.affinity !== 17 || d.error) {
+      protectWarning.hidden = false;
+      protectWarning.textContent = d.error || ('Capture protection warning: affinity=' + d.affinity);
     } else {
-      diagError.hidden = true;
-      diagError.textContent = '';
+      protectWarning.hidden = true;
+      protectWarning.textContent = '';
     }
-
     var curDpr = window.devicePixelRatio || 1;
     if (curDpr !== lastDpr) {
       lastDpr = curDpr;
@@ -736,12 +1410,20 @@
   historyScroll.addEventListener('scroll', pushInteractiveRects);
 
   var resizeObserver = new ResizeObserver(function () {
+    var tbHeight = topbar.getBoundingClientRect().height || 38;
+    displayPanel.style.top = Math.round(tbHeight + 8) + 'px';
+    if (phoneFrozenFrame) {
+      renderPhoneFrame(phoneFrozenFrame);
+    } else if (phoneLastFrameSize.w > 0 && phoneLastFrameSize.h > 0) {
+      fitPhoneCanvas(phoneLastFrameSize.w, phoneLastFrameSize.h);
+    }
     pushInteractiveRects();
   });
   resizeObserver.observe(document.documentElement);
   resizeObserver.observe(topbar);
   resizeObserver.observe(sidebar);
   resizeObserver.observe(historyScroll);
+  resizeObserver.observe(phoneStage);
 
   window.addEventListener('resize', pushInteractiveRects);
   window.addEventListener('load', function () {
@@ -770,6 +1452,18 @@
         if (ms) {
           meetingStatus = ms;
           renderMeetingStatus();
+        }
+      })
+      .catch(function () {});
+    invoke('get_phone_status_cmd')
+      .then(function (ps) {
+        if (ps) {
+          phoneStatus = ps;
+          phoneRunning = !!ps.running;
+          if (phoneRunning && typeof ps.streamGen === 'number') {
+            phoneActiveGen = ps.streamGen;
+          }
+          renderPhoneStatus();
         }
       })
       .catch(function () {});

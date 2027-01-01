@@ -3,6 +3,7 @@
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
+use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio_util::sync::CancellationToken;
 use wally::ai::{AiController, AiSnapshot, LastInput};
@@ -13,12 +14,16 @@ use wally::hotkeys::{self, HotkeyAction, HotkeyState};
 use wally::keystore::{mask_key_tail, KeyProvider, WinCredentialStore, MAX_SLOTS_PER_PROVIDER};
 use wally::overlay::{
     apply_flags, apply_tab_geometry, begin_text_input, end_text_input, harden_settings_window,
-    hide_overlay, set_collapsed, spawn_hit_test, switch_tab, toggle_settings_window, trigger_panic,
-    OverlayDiag, OverlayState, OVERLAY_LABEL, SETTINGS_LABEL,
+    hide_overlay, restore_from_tray, set_collapsed, spawn_hit_test, switch_tab,
+    toggle_settings_window, trigger_panic, OverlayDiag, OverlayState, OVERLAY_LABEL,
+    SETTINGS_LABEL,
 };
+use wally::phone::session::SessionManager;
+use wally::phone::status::StatusSnapshot as PhoneStatus;
 use wally::providers::CallContext;
 use wally::settings_store::{
-    default_settings_path, LookSettings, ModelSettings, Settings, SettingsState,
+    default_settings_path, LookSettings, ModelSettings, PhoneSettings, Settings, SettingsState,
+    SideBarSettings,
 };
 use wally::tray::setup_tray;
 use wally::web_routing::WebMode;
@@ -359,6 +364,11 @@ fn copy_text_cmd(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn hide_settings_cmd(app: AppHandle) {
+    wally::overlay::hide_settings_window(&app);
+}
+
+#[tauri::command]
 fn toggle_settings_cmd(app: AppHandle) {
     toggle_settings_window(&app);
 }
@@ -403,22 +413,41 @@ fn panic_cmd(app: AppHandle) {
 
 #[tauri::command]
 fn update_look_cmd(
+    app: AppHandle,
     look: LookSettings,
     settings: State<'_, Arc<SettingsState>>,
 ) -> Result<Settings, String> {
-    settings.update_and_save(|s| {
+    let saved = settings.update_and_save(|s| {
         s.look = look;
-    })
+    })?;
+    let _ = app.emit("settings_changed", saved.clone());
+    Ok(saved)
 }
 
 #[tauri::command]
 fn set_side_bar_side_cmd(
+    app: AppHandle,
     side: String,
     settings: State<'_, Arc<SettingsState>>,
 ) -> Result<Settings, String> {
-    settings.update_and_save(|s| {
+    let saved = settings.update_and_save(|s| {
         s.side_bar.side = side;
-    })
+    })?;
+    let _ = app.emit("settings_changed", saved.clone());
+    Ok(saved)
+}
+
+#[tauri::command]
+fn update_sidebar_settings_cmd(
+    app: AppHandle,
+    side_bar: SideBarSettings,
+    settings: State<'_, Arc<SettingsState>>,
+) -> Result<Settings, String> {
+    let saved = settings.update_and_save(|s| {
+        s.side_bar = side_bar;
+    })?;
+    let _ = app.emit("settings_changed", saved.clone());
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -435,6 +464,72 @@ fn end_text_input_cmd(restore_focus: bool, app: AppHandle, state: State<'_, Arc<
     }
 }
 
+#[tauri::command]
+fn get_phone_status_cmd(phone: State<'_, Arc<SessionManager>>) -> PhoneStatus {
+    phone.current_status()
+}
+
+#[tauri::command]
+fn start_phone_stream_cmd(
+    app: AppHandle,
+    channel: Channel<InvokeResponseBody>,
+    phone: State<'_, Arc<SessionManager>>,
+) -> Result<u64, String> {
+    phone.inner().start(app, channel)
+}
+
+#[tauri::command]
+fn stop_phone_stream_cmd(phone: State<'_, Arc<SessionManager>>) {
+    phone.stop();
+}
+
+#[tauri::command]
+fn toggle_phone_freeze_cmd(phone: State<'_, Arc<SessionManager>>) -> bool {
+    phone.toggle_freeze()
+}
+
+#[tauri::command]
+fn select_phone_device_cmd(
+    serial: String,
+    phone: State<'_, Arc<SessionManager>>,
+    settings: State<'_, Arc<SettingsState>>,
+) -> Result<(), String> {
+    let trimmed = serial.trim().to_string();
+    let val = if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    };
+    phone.set_preferred_serial(val.clone());
+    settings.update_and_save(|s| {
+        s.phone.preferred_serial = val;
+    })?;
+    Ok(())
+}
+
+#[tauri::command]
+fn report_decoder_unsupported_cmd(phone: State<'_, Arc<SessionManager>>) {
+    phone.report_decoder_unsupported();
+}
+
+#[tauri::command]
+fn update_phone_settings_cmd(
+    payload: PhoneSettings,
+    app: AppHandle,
+    phone: State<'_, Arc<SessionManager>>,
+    settings: State<'_, Arc<SettingsState>>,
+) -> Result<Settings, String> {
+    let saved = settings.update_and_save(|s| {
+        s.phone = payload;
+    })?;
+    let quality_changed = phone.apply_phone_settings(&saved.phone);
+    if quality_changed && phone.is_running() {
+        phone.force_reconnect();
+    }
+    let _ = app.emit("settings_changed", saved.clone());
+    Ok(saved)
+}
+
 fn main() {
     let settings = Arc::new(SettingsState::load(default_settings_path()));
     let snap_init = settings.snapshot();
@@ -442,18 +537,23 @@ fn main() {
     let hk_state = Arc::new(HotkeyState::default());
     let ai_ctrl = Arc::new(AiController::new(Arc::new(WinCredentialStore::new())));
     let audio_ctrl = Arc::new(AudioControl::new(snap_init.ai.listen_seconds));
+    let phone_mgr = Arc::new(SessionManager::default());
+    phone_mgr.apply_phone_settings(&snap_init.phone);
 
     let ov_setup = Arc::clone(&overlay_state);
     let set_setup = Arc::clone(&settings);
     let audio_setup = Arc::clone(&audio_ctrl);
+    let phone_setup = Arc::clone(&phone_mgr);
+    let phone_exit = Arc::clone(&phone_mgr);
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    if let Some(HotkeyAction::Panic) = hotkeys::lookup_action(app, shortcut, &event)
-                    {
-                        trigger_panic(app);
+                    match hotkeys::lookup_action(app, shortcut, &event) {
+                        Some(HotkeyAction::Panic) => trigger_panic(app),
+                        Some(HotkeyAction::Show) => restore_from_tray(app),
+                        None => {}
                     }
                 })
                 .build(),
@@ -471,6 +571,7 @@ fn main() {
         .manage(hk_state)
         .manage(ai_ctrl)
         .manage(audio_ctrl)
+        .manage(phone_mgr)
         .invoke_handler(tauri::generate_handler![
             set_interactive_rects,
             get_diag,
@@ -493,14 +594,23 @@ fn main() {
             show_history_cmd,
             copy_text_cmd,
             toggle_settings_cmd,
+            hide_settings_cmd,
             switch_tab_cmd,
             set_collapsed_cmd,
             hide_overlay_cmd,
             panic_cmd,
             update_look_cmd,
             set_side_bar_side_cmd,
+            update_sidebar_settings_cmd,
             begin_text_input_cmd,
-            end_text_input_cmd
+            end_text_input_cmd,
+            get_phone_status_cmd,
+            start_phone_stream_cmd,
+            stop_phone_stream_cmd,
+            toggle_phone_freeze_cmd,
+            select_phone_device_cmd,
+            report_decoder_unsupported_cmd,
+            update_phone_settings_cmd
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -513,15 +623,30 @@ fn main() {
             let snap = set_setup.snapshot();
             apply_flags(&window, &ov_setup);
             apply_tab_geometry(&window, &ov_setup, snap.window_for_tab(&snap.active_tab));
-            let _ = hotkeys::register_panic(&handle, &snap.panic_hotkey);
+            let res_dir = app.path().resource_dir().ok();
+            phone_setup.attach_app(handle.clone(), res_dir);
+            let _ = phone_setup.check_bundled_resources();
+            let _ = hotkeys::register_hotkeys(&handle, &snap.panic_hotkey, &snap.show_hotkey);
             let _ = setup_tray(&handle);
             let audio_app = handle.clone();
-            loopback::spawn(audio_setup, move |st| {
+            loopback::spawn(Arc::clone(&audio_setup), move |st| {
                 emit_meeting_status(&audio_app, st);
             });
-            spawn_hit_test(window, Arc::clone(&ov_setup), Arc::clone(&set_setup));
+            spawn_hit_test(
+                handle,
+                window,
+                Arc::clone(&ov_setup),
+                Arc::clone(&set_setup),
+                Arc::clone(&audio_setup),
+            );
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("failed to run wally");
+        .build(tauri::generate_context!())
+        .expect("failed to build wally");
+
+    app.run(move |_app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            phone_exit.cleanup_on_exit();
+        }
+    });
 }

@@ -5,9 +5,11 @@
 //!   Per `SPEC.md`, this Windows menu is the one exception that may appear in a screen share.
 
 use crate::overlay::{open_settings_window, restore_from_tray};
+use crate::phone::session::SessionManager;
+use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 const MENU_SHOW: &str = "tray-show";
 const MENU_SETTINGS: &str = "tray-settings";
@@ -30,6 +32,9 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), tauri::Error> {
                 open_settings_window(app);
             }
             MENU_QUIT => {
+                if let Some(phone) = app.try_state::<Arc<SessionManager>>() {
+                    phone.cleanup_on_exit();
+                }
                 app.exit(0);
             }
             _ => {}

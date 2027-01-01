@@ -3,7 +3,7 @@
 //! Never stores API keys, pairing codes, audio, images, transcripts, questions, or answers.
 
 use crate::audio::loopback::{DEFAULT_BUFFER_SECS, MAX_BUFFER_SECS, MIN_BUFFER_SECS};
-use crate::hotkeys::DEFAULT_PANIC_HOTKEY;
+use crate::hotkeys::{DEFAULT_PANIC_HOTKEY, DEFAULT_SHOW_HOTKEY};
 use crate::profiles::{default_profiles, sanitize_profiles, Profile};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -24,11 +24,13 @@ pub const PILL_H: u32 = 42;
 
 pub const MIN_OPACITY_PERCENT: u32 = 20;
 pub const MAX_OPACITY_PERCENT: u32 = 100;
-pub const DEFAULT_OPACITY_PERCENT: u32 = 88;
+pub const DEFAULT_OPACITY_PERCENT: u32 = 72;
 
 pub const MIN_TEXT_SIZE_PERCENT: u32 = 85;
 pub const MAX_TEXT_SIZE_PERCENT: u32 = 135;
 pub const DEFAULT_TEXT_SIZE_PERCENT: u32 = 100;
+
+pub const DEFAULT_PHONE_PICTURE_OPACITY: u32 = 92;
 
 pub const AI_DEFAULT_BUTTONS: [&str; 5] = ["meeting", "listen", "see", "seePhone", "retry"];
 pub const AI_ALLOWED_BUTTONS: [&str; 7] = [
@@ -91,6 +93,8 @@ pub struct LookSettings {
     pub opacity_percent: u32,
     /// UI text scale (`85..=135`).
     pub text_size_percent: u32,
+    /// Hide top bar extra options until hover (`true` by default; changeable in Settings).
+    pub top_bar_auto_hide: bool,
 }
 
 impl Default for LookSettings {
@@ -99,6 +103,7 @@ impl Default for LookSettings {
             mode: "seethrough".to_string(),
             opacity_percent: DEFAULT_OPACITY_PERCENT,
             text_size_percent: DEFAULT_TEXT_SIZE_PERCENT,
+            top_bar_auto_hide: true,
         }
     }
 }
@@ -122,6 +127,8 @@ impl LookSettings {
 pub struct SideBarSettings {
     /// `"left"` or `"right"` (default).
     pub side: String,
+    /// Hide side bar buttons until hover (`true` by default; changeable in Settings).
+    pub auto_hide: bool,
     pub ai_buttons: Vec<String>,
     pub phone_buttons: Vec<String>,
 }
@@ -130,6 +137,7 @@ impl Default for SideBarSettings {
     fn default() -> Self {
         Self {
             side: "right".to_string(),
+            auto_hide: true,
             ai_buttons: AI_DEFAULT_BUTTONS
                 .iter()
                 .map(|s| (*s).to_string())
@@ -241,6 +249,92 @@ impl AiSettings {
     }
 }
 
+/// Phone mirroring and display settings (no scrcpy folder setting; uses bundled resources).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PhoneSettings {
+    pub preferred_serial: Option<String>,
+    /// `"fast"`, `"balanced"` (default), or `"clear"`.
+    pub quality_mode: String,
+    /// Opacity of the phone video picture only (`20..=100`, default `92`). Keeps buttons crisp.
+    pub picture_opacity: u32,
+    /// Invert mostly-white phone screens automatically (with hysteresis).
+    pub auto_invert: bool,
+    /// Dark pixel transparency cutoff (`0..=100`, default `18`).
+    pub dark_cutoff: u32,
+    /// Faint dark backing layer behind see-through phone video (`0..=90`, default `35`).
+    pub backing_percent: u32,
+    /// Edge trim percentages (`0..=45` each edge).
+    pub trim_top: u32,
+    pub trim_bottom: u32,
+    pub trim_left: u32,
+    pub trim_right: u32,
+}
+
+impl Default for PhoneSettings {
+    fn default() -> Self {
+        Self {
+            preferred_serial: None,
+            quality_mode: "balanced".to_string(),
+            picture_opacity: DEFAULT_PHONE_PICTURE_OPACITY,
+            auto_invert: true,
+            dark_cutoff: 18,
+            backing_percent: 35,
+            trim_top: 0,
+            trim_bottom: 0,
+            trim_left: 0,
+            trim_right: 0,
+        }
+    }
+}
+
+impl PhoneSettings {
+    pub fn sanitize(&mut self) {
+        self.preferred_serial = self
+            .preferred_serial
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        if !matches!(self.quality_mode.as_str(), "fast" | "balanced" | "clear") {
+            self.quality_mode = "balanced".to_string();
+        }
+        self.picture_opacity = self
+            .picture_opacity
+            .clamp(MIN_OPACITY_PERCENT, MAX_OPACITY_PERCENT);
+        self.dark_cutoff = self.dark_cutoff.clamp(0, 100);
+        self.backing_percent = self.backing_percent.clamp(0, 90);
+        self.trim_top = self.trim_top.clamp(0, 45);
+        self.trim_bottom = self.trim_bottom.clamp(0, 45);
+        self.trim_left = self.trim_left.clamp(0, 45);
+        self.trim_right = self.trim_right.clamp(0, 45);
+    }
+}
+
+/// Returns `(short_side_px, fps, bitrate_bps)` for a quality mode. `0` means full resolution.
+pub fn quality_params(mode: &str) -> (u32, u32, u32) {
+    match mode {
+        "fast" => (720, 60, 4_000_000),
+        "clear" => (0, 30, 16_000_000),
+        _ => (1080, 45, 8_000_000),
+    }
+}
+
+/// Converts a desired short side (e.g. `720`) to scrcpy's `max_size` (long side).
+/// `short_side == 0` returns `0` (full resolution).
+pub fn compute_max_size(short_side: u32, phone_w: u32, phone_h: u32) -> u32 {
+    if short_side == 0 {
+        return 0;
+    }
+    let short = phone_w.min(phone_h);
+    let long = phone_w.max(phone_h);
+    if short == 0 || long == 0 {
+        return short_side * 2;
+    }
+    let computed = (f64::from(short_side) * f64::from(long) / f64::from(short)).round() as u32;
+    (computed + 1) & !1
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -252,8 +346,11 @@ pub struct Settings {
     pub look: LookSettings,
     pub side_bar: SideBarSettings,
     pub ai: AiSettings,
-    /// Only Panic is on by default in Wally.
+    pub phone: PhoneSettings,
+    /// Panic hotkey (on by default).
     pub panic_hotkey: String,
+    /// Show Wally after Hide or Panic without taking focus or restarting anything (on by default).
+    pub show_hotkey: String,
 }
 
 impl Default for Settings {
@@ -276,7 +373,9 @@ impl Default for Settings {
             look: LookSettings::default(),
             side_bar: SideBarSettings::default(),
             ai: AiSettings::default(),
+            phone: PhoneSettings::default(),
             panic_hotkey: DEFAULT_PANIC_HOTKEY.to_string(),
+            show_hotkey: DEFAULT_SHOW_HOTKEY.to_string(),
         }
     }
 }
@@ -303,11 +402,18 @@ impl Settings {
         self.look.sanitize();
         self.side_bar.sanitize();
         self.ai.sanitize();
+        self.phone.sanitize();
         let trimmed = self.panic_hotkey.trim();
         self.panic_hotkey = if trimmed.is_empty() {
             DEFAULT_PANIC_HOTKEY.to_string()
         } else {
             trimmed.to_string()
+        };
+        let show_trimmed = self.show_hotkey.trim();
+        self.show_hotkey = if show_trimmed.is_empty() {
+            DEFAULT_SHOW_HOTKEY.to_string()
+        } else {
+            show_trimmed.to_string()
         };
     }
 
@@ -443,9 +549,11 @@ mod tests {
                 mode: "solid".to_string(),
                 opacity_percent: 65,
                 text_size_percent: 120,
+                top_bar_auto_hide: false,
             },
             side_bar: SideBarSettings {
                 side: "left".to_string(),
+                auto_hide: false,
                 ai_buttons: vec!["meeting".to_string(), "listen".to_string()],
                 phone_buttons: PHONE_ALLOWED_BUTTONS
                     .iter()
@@ -453,7 +561,9 @@ mod tests {
                     .collect(),
             },
             ai: AiSettings::default(),
+            phone: PhoneSettings::default(),
             panic_hotkey: "Ctrl+Alt+B".to_string(),
+            show_hotkey: "Ctrl+Alt+I".to_string(),
         };
         save_to(&path, &s).unwrap();
         let loaded = load_from(&path);
@@ -480,9 +590,11 @@ mod tests {
                 mode: "glass".to_string(),
                 opacity_percent: 1,
                 text_size_percent: 500,
+                top_bar_auto_hide: true,
             },
             side_bar: SideBarSettings {
                 side: "top".to_string(),
+                auto_hide: true,
                 ai_buttons: vec!["bogus".to_string()],
                 phone_buttons: vec![
                     "freeze".to_string(),
@@ -491,6 +603,7 @@ mod tests {
                 ],
             },
             panic_hotkey: "  ".to_string(),
+            show_hotkey: "  ".to_string(),
             ..Default::default()
         };
         s.sanitize();
@@ -504,6 +617,7 @@ mod tests {
         assert_eq!(s.side_bar.ai_buttons.len(), AI_DEFAULT_BUTTONS.len());
         assert_eq!(s.side_bar.phone_buttons, vec!["freeze".to_string()]);
         assert_eq!(s.panic_hotkey, DEFAULT_PANIC_HOTKEY);
+        assert_eq!(s.show_hotkey, DEFAULT_SHOW_HOTKEY);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -522,5 +636,39 @@ mod tests {
         assert!(!path.with_extension("json.tmp").exists());
         assert!(load_from(&path).ai.follow_ups);
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn compute_max_size_handles_2800x1260_and_clear() {
+        assert_eq!(compute_max_size(720, 1260, 2800), 1600);
+        assert_eq!(compute_max_size(720, 2800, 1260), 1600);
+        assert_eq!(compute_max_size(0, 1260, 2800), 0);
+        assert_eq!(compute_max_size(1080, 1080, 2392), 2392);
+    }
+
+    #[test]
+    fn phone_settings_sanitize_clamps_ranges_and_mode() {
+        let mut p = PhoneSettings {
+            preferred_serial: Some("  ".to_string()),
+            quality_mode: "ultra".to_string(),
+            picture_opacity: 5,
+            auto_invert: false,
+            dark_cutoff: 200,
+            backing_percent: 150,
+            trim_top: 80,
+            trim_bottom: 10,
+            trim_left: 99,
+            trim_right: 5,
+        };
+        p.sanitize();
+        assert_eq!(p.preferred_serial, None);
+        assert_eq!(p.quality_mode, "balanced");
+        assert_eq!(p.picture_opacity, MIN_OPACITY_PERCENT);
+        assert_eq!(p.dark_cutoff, 100);
+        assert_eq!(p.backing_percent, 90);
+        assert_eq!(p.trim_top, 45);
+        assert_eq!(p.trim_bottom, 10);
+        assert_eq!(p.trim_left, 45);
+        assert_eq!(p.trim_right, 5);
     }
 }

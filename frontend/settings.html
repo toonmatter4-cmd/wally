@@ -7,97 +7,343 @@
     <link rel="stylesheet" href="settings.css" />
   </head>
   <body>
-    <main class="container">
-      <h1>Wally Settings</h1>
-      <p class="subtitle">
-        Keys are stored in Windows Credential Manager — never in files or logs. This window is hidden from screen capture.
-      </p>
-
-      <section class="card">
-        <h2>API Keys</h2>
-        <div class="provider-group">
-          <h3>Groq (primary)</h3>
-          <div id="groq-slots" class="slots"></div>
+    <div class="shell">
+      <nav class="nav" id="settings-drag-nav">
+        <div class="win-controls">
+          <button id="settings-close-dot" class="win-dot close" type="button" aria-label="Close Settings">×</button>
+          <span class="drag-title">Wally Settings</span>
         </div>
-        <div class="provider-group">
-          <h3>Gemini (optional fallback)</h3>
-          <div id="gemini-slots" class="slots"></div>
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span>Wally</span>
         </div>
-      </section>
 
-      <section class="card">
-        <h2>AI Behavior</h2>
+        <button class="nav-item active" data-page="general" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+            <circle cx="5.5" cy="4" r="1.4" fill="#101520" />
+            <circle cx="10.5" cy="8" r="1.4" fill="#101520" />
+            <circle cx="6.5" cy="12" r="1.4" fill="#101520" />
+          </svg>
+          <span>General</span>
+        </button>
 
-        <div class="row">
-          <div>
-            <div class="label">Follow-ups</div>
-            <div class="hint">Include the last 3 completed Q&amp;As. Off by default.</div>
+        <button class="nav-item" data-page="ai" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+            <path d="M8 2l1.6 4.4L14 8l-4.4 1.6L8 14l-1.6-4.4L2 8l4.4-1.6L8 2z" />
+          </svg>
+          <span>AI</span>
+        </button>
+
+        <button class="nav-item" data-page="phone" type="button">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="4.5" y="1.8" width="7" height="12.4" rx="1.6" />
+            <circle cx="8" cy="11.8" r="0.6" fill="currentColor" />
+          </svg>
+          <span>Phone</span>
+        </button>
+
+        <div class="nav-foot">
+          <div class="nav-foot-title">Privacy Active</div>
+          <div>Hidden from screen capture. Keys stay in Windows Credential Manager. Audio and screenshots are never saved to disk.</div>
+        </div>
+      </nav>
+
+      <main class="main">
+        <div class="main-drag-strip" id="settings-drag-top">
+          <button id="settings-close-btn" class="close-pill" type="button">Close</button>
+        </div>
+        <!-- ==================== GENERAL ==================== -->
+        <section class="page" data-page-panel="general">
+          <header class="page-head">
+            <h1>General</h1>
+            <p class="subtitle">See-through look, hover behavior, side bar buttons, and hotkeys.</p>
+          </header>
+
+          <div class="card">
+            <h2>Appearance &amp; Hover</h2>
+
+            <div class="row">
+              <div>
+                <div class="label">Background mode</div>
+                <div class="hint">Solid is 100% opaque. Empty space stays click-through in both modes.</div>
+              </div>
+              <div class="segmented">
+                <button id="gen-mode-seethrough" class="seg-btn" type="button">See-through</button>
+                <button id="gen-mode-solid" class="seg-btn" type="button">Solid</button>
+              </div>
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="label">Card opacity <span id="gen-opacity-val">72%</span></div>
+                <div class="hint">Applies to See-through mode (separate from Phone picture opacity).</div>
+              </div>
+              <input id="gen-opacity-slider" class="range" type="range" min="20" max="100" step="1" value="72" />
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="label">Text size <span id="gen-text-val">100%</span></div>
+                <div class="hint">85% to 135%.</div>
+              </div>
+              <input id="gen-text-slider" class="range" type="range" min="85" max="135" step="5" value="100" />
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="label">Top bar options</div>
+                <div class="hint">See-through, Display, Collapse, Settings, and Hide.</div>
+              </div>
+              <div class="segmented">
+                <button id="gen-topbar-hover" class="seg-btn" type="button">On hover</button>
+                <button id="gen-topbar-always" class="seg-btn" type="button">Always</button>
+              </div>
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="label">Side bar buttons</div>
+                <div class="hint">Hide until hovering the side edge to keep the view clear.</div>
+              </div>
+              <div class="segmented">
+                <button id="gen-sidebar-hover" class="seg-btn" type="button">On hover</button>
+                <button id="gen-sidebar-always" class="seg-btn" type="button">Always</button>
+              </div>
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="label">Side bar position</div>
+                <div class="hint">Which edge holds the action buttons.</div>
+              </div>
+              <div class="segmented">
+                <button id="gen-side-left" class="seg-btn" type="button">Left</button>
+                <button id="gen-side-right" class="seg-btn" type="button">Right</button>
+              </div>
+            </div>
           </div>
-          <div class="segmented">
-            <button id="followups-off" class="seg-btn" type="button">Off</button>
-            <button id="followups-on" class="seg-btn" type="button">On</button>
-          </div>
-        </div>
 
-        <div class="row">
-          <div>
-            <div class="label">Listen length <span id="listen-sec-val">45s</span></div>
-            <div class="hint">Rolling system audio buffer (15 to 120 seconds). Shortening drops older audio immediately.</div>
+          <div class="card">
+            <h2>Side Bar Buttons</h2>
+            <div>
+              <div class="label chip-title">AI tab</div>
+              <div id="gen-ai-chips" class="chip-grid"></div>
+            </div>
+            <div>
+              <div class="label chip-title">Phone tab</div>
+              <div id="gen-phone-chips" class="chip-grid"></div>
+            </div>
           </div>
-          <input id="listen-sec-slider" type="range" min="15" max="120" step="5" value="45" />
-        </div>
 
-        <div class="row">
-          <div>
-            <div class="label">Web search mode</div>
-            <div class="hint">Applies to the active profile.</div>
+          <div class="card">
+            <h2>Default Hotkeys</h2>
+            <div class="row">
+              <div>
+                <div class="label">Panic</div>
+                <div class="hint">Hides Wally, stops Meeting &amp; Phone, wipes audio &amp; picture.</div>
+              </div>
+              <span class="hk-chip">Ctrl + Alt + B</span>
+            </div>
+            <div class="row">
+              <div>
+                <div class="label">Show Wally</div>
+                <div class="hint">Restores Wally without taking focus or restarting anything. You can also left-click the Wally tray icon anytime.</div>
+              </div>
+              <span class="hk-chip">Ctrl + Alt + I</span>
+            </div>
           </div>
-          <div class="segmented">
-            <button id="web-auto" class="seg-btn" type="button">Auto</button>
-            <button id="web-always" class="seg-btn" type="button">Always</button>
-            <button id="web-never" class="seg-btn" type="button">Never</button>
+
+          <div class="actions-row">
+            <span id="gen-save-status" class="status-text">Changes apply immediately.</span>
           </div>
-        </div>
 
-        <div class="row">
-          <div>
-            <div class="label">Active profile</div>
-            <div class="hint">Choose which instruction profile is used.</div>
+          <div id="gen-capture-status" class="diag-line">Checking capture protection…</div>
+        </section>
+
+        <!-- ==================== AI ==================== -->
+        <section class="page" data-page-panel="ai" hidden>
+          <header class="page-head">
+            <h1>AI</h1>
+            <p class="subtitle">API keys, audio buffer, web search, active profile, and models.</p>
+          </header>
+
+          <div class="card">
+            <h2>API Keys</h2>
+            <div class="provider-group">
+              <h3>Groq (primary)</h3>
+              <div id="groq-slots" class="slots"></div>
+            </div>
+            <div class="provider-group">
+              <h3>Gemini (optional fallback)</h3>
+              <div id="gemini-slots" class="slots"></div>
+            </div>
           </div>
-          <div id="profile-buttons" class="segmented wrap"></div>
-        </div>
 
-        <div class="models-grid">
-          <label class="field">
-            <span>Groq chat model</span>
-            <input id="model-groq-chat" type="text" autocomplete="off" spellcheck="false" />
-          </label>
-          <label class="field">
-            <span>Groq web search model</span>
-            <input id="model-groq-web" type="text" autocomplete="off" spellcheck="false" />
-          </label>
-          <label class="field">
-            <span>Groq vision model</span>
-            <input id="model-groq-vision" type="text" autocomplete="off" spellcheck="false" />
-          </label>
-          <label class="field">
-            <span>Groq STT model (Listen)</span>
-            <input id="model-groq-stt" type="text" autocomplete="off" spellcheck="false" />
-          </label>
-          <label class="field">
-            <span>Gemini fallback model (optional)</span>
-            <input id="model-gemini" type="text" autocomplete="off" spellcheck="false" placeholder="Leave blank until chosen" />
-          </label>
-        </div>
+          <div class="card">
+            <h2>Behavior</h2>
 
-        <div class="actions-row">
-          <button id="save-ai-btn" class="primary-btn" type="button">Save AI Settings</button>
-          <button id="new-topic-btn" class="secondary-btn" type="button">New topic</button>
-          <button id="clear-history-btn" class="secondary-btn" type="button">Clear history</button>
-          <span id="ai-save-status" class="status-text"></span>
-        </div>
-      </section>
-    </main>
+            <div class="row">
+              <div>
+                <div class="label">Follow-ups</div>
+                <div class="hint">Include the last 3 completed Q&amp;As. Off by default.</div>
+              </div>
+              <div class="segmented">
+                <button id="followups-off" class="seg-btn" type="button">Off</button>
+                <button id="followups-on" class="seg-btn" type="button">On</button>
+              </div>
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="label">Listen length <span id="listen-sec-val">45s</span></div>
+                <div class="hint">15 to 120 seconds. Shortening drops older audio immediately.</div>
+              </div>
+              <input id="listen-sec-slider" class="range" type="range" min="15" max="120" step="5" value="45" />
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="label">Web search mode</div>
+                <div class="hint">Applies to the active profile.</div>
+              </div>
+              <div class="segmented">
+                <button id="web-auto" class="seg-btn" type="button">Auto</button>
+                <button id="web-always" class="seg-btn" type="button">Always</button>
+                <button id="web-never" class="seg-btn" type="button">Never</button>
+              </div>
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="label">Active profile</div>
+                <div class="hint">Full profile editor arrives in Step 5.</div>
+              </div>
+              <div id="profile-buttons" class="segmented wrap"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Models</h2>
+            <div class="models-grid">
+              <label class="field">
+                <span>Groq chat</span>
+                <input id="model-groq-chat" type="text" autocomplete="off" spellcheck="false" />
+              </label>
+              <label class="field">
+                <span>Groq web search</span>
+                <input id="model-groq-web" type="text" autocomplete="off" spellcheck="false" />
+              </label>
+              <label class="field">
+                <span>Groq vision</span>
+                <input id="model-groq-vision" type="text" autocomplete="off" spellcheck="false" />
+              </label>
+              <label class="field">
+                <span>Groq STT (Listen)</span>
+                <input id="model-groq-stt" type="text" autocomplete="off" spellcheck="false" />
+              </label>
+              <label class="field">
+                <span>Gemini fallback (optional)</span>
+                <input id="model-gemini" type="text" autocomplete="off" spellcheck="false" placeholder="Leave blank until chosen" />
+              </label>
+            </div>
+          </div>
+
+          <div class="actions-row">
+            <button id="save-ai-btn" class="primary-btn" type="button">Save AI Settings</button>
+            <button id="new-topic-btn" class="secondary-btn" type="button">New topic</button>
+            <button id="clear-history-btn" class="secondary-btn" type="button">Clear history</button>
+            <span id="ai-save-status" class="status-text"></span>
+          </div>
+        </section>
+
+        <!-- ==================== PHONE ==================== -->
+        <section class="page" data-page-panel="phone" hidden>
+          <header class="page-head">
+            <h1>Phone</h1>
+            <p class="subtitle">Quality, phone picture opacity, display tuning, and Wi-Fi setup.</p>
+          </header>
+
+          <div class="card">
+            <h2>Stream Quality (applies immediately)</h2>
+            <div class="quality-cards">
+              <button id="phone-q-fast" class="q-card" type="button">
+                <strong>Fast</strong>
+                <span>720p · 60 fps · 4 Mbps</span>
+              </button>
+              <button id="phone-q-balanced" class="q-card" type="button">
+                <strong>Balanced</strong>
+                <span>1080p · 45 fps · 8 Mbps</span>
+              </button>
+              <button id="phone-q-clear" class="q-card" type="button">
+                <strong>Clear (Native)</strong>
+                <span>Full size · 30 fps · 16 Mbps</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>Phone Picture Display</h2>
+
+            <div class="row">
+              <div>
+                <div class="label">Phone picture opacity <span id="phone-pic-op-val">92%</span></div>
+                <div class="hint">Dims only the phone video while keeping buttons crisp.</div>
+              </div>
+              <input id="phone-pic-op-slider" class="range" type="range" min="20" max="100" step="1" value="92" />
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="label">Auto-invert bright screens</div>
+                <div class="hint">Turns mostly-white phone pages dark in See-through mode.</div>
+              </div>
+              <div class="segmented">
+                <button id="phone-inv-on" class="seg-btn" type="button">On</button>
+                <button id="phone-inv-off" class="seg-btn" type="button">Off</button>
+              </div>
+            </div>
+
+            <div class="models-grid">
+              <label class="field">
+                <span>Dark cutoff <span id="phone-cutoff-val">18%</span></span>
+                <input id="phone-cutoff-slider" type="range" min="0" max="100" step="1" value="18" />
+              </label>
+              <label class="field">
+                <span>Backing strength <span id="phone-backing-val">35%</span></span>
+                <input id="phone-backing-slider" type="range" min="0" max="90" step="1" value="35" />
+              </label>
+              <label class="field">
+                <span>Trim top <span id="phone-trim-top-val">0%</span></span>
+                <input id="phone-trim-top" type="range" min="0" max="45" step="1" value="0" />
+              </label>
+              <label class="field">
+                <span>Trim bottom <span id="phone-trim-bottom-val">0%</span></span>
+                <input id="phone-trim-bottom" type="range" min="0" max="45" step="1" value="0" />
+              </label>
+              <label class="field">
+                <span>Trim left <span id="phone-trim-left-val">0%</span></span>
+                <input id="phone-trim-left" type="range" min="0" max="45" step="1" value="0" />
+              </label>
+              <label class="field">
+                <span>Trim right <span id="phone-trim-right-val">0%</span></span>
+                <input id="phone-trim-right" type="range" min="0" max="45" step="1" value="0" />
+              </label>
+            </div>
+          </div>
+
+          <div class="actions-row">
+            <button id="save-phone-btn" class="primary-btn" type="button">Save Phone Settings</button>
+            <span id="phone-save-status" class="status-text"></span>
+          </div>
+
+          <div class="card muted-card">
+            <h2>Wi-Fi Pairing</h2>
+            <p class="hint">Wireless Android 11+ pairing arrives in Step 3B. Pairing codes are never logged or saved to disk.</p>
+          </div>
+        </section>
+      </main>
+    </div>
 
     <script src="settings.js"></script>
   </body>

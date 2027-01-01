@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use wasapi::{initialize_mta, DeviceEnumerator, Direction, SampleType, StreamMode};
 
 pub const MIN_BUFFER_SECS: u32 = 15;
@@ -27,6 +27,27 @@ pub const DEFAULT_BUFFER_SECS: u32 = 45;
 const EVENT_TIMEOUT_MS: u32 = 100;
 const DEVICE_POLL: Duration = Duration::from_millis(1000);
 const BACKOFF_SECS: [u64; 4] = [1, 2, 4, 5];
+
+const SLEEP_JUMP_MS: u64 = 5_000;
+
+fn now_wall_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() * 1000 + u64::from(d.subsec_millis()))
+        .unwrap_or(0)
+}
+
+/// Detects laptop sleep/wake by comparing real wall-clock progress against monotonic time.
+pub fn detect_sleep_wake(
+    prev_wall_ms: u64,
+    prev_mono_ms: u64,
+    now_wall_ms: u64,
+    now_mono_ms: u64,
+) -> bool {
+    let wall_delta = now_wall_ms.saturating_sub(prev_wall_ms);
+    let mono_delta = now_mono_ms.saturating_sub(prev_mono_ms);
+    wall_delta > mono_delta.saturating_add(SLEEP_JUMP_MS)
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -39,7 +60,7 @@ struct AudioBufferState {
     ring: RingBuffer,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeetingStatus {
     /// `"off"`, `"starting"`, `"capturing"`, `"recovering"`, or `"device_lost"`.
@@ -160,6 +181,25 @@ impl AudioControl {
         Some(b.ring.seconds(TARGET_RATE))
     }
 
+    /// Turns Meeting off and wipes every audio sample when a laptop sleep/wake jump occurred.
+    /// Returns `true` if Meeting was turned off and wiped.
+    pub fn handle_sleep_wake(
+        &self,
+        prev_wall_ms: u64,
+        prev_mono_ms: u64,
+        now_wall_ms: u64,
+        now_mono_ms: u64,
+    ) -> bool {
+        if !detect_sleep_wake(prev_wall_ms, prev_mono_ms, now_wall_ms, now_mono_ms) {
+            return false;
+        }
+        if !self.is_enabled() && self.snapshot().is_empty() {
+            return false;
+        }
+        self.stop_and_wipe();
+        true
+    }
+
     pub fn snapshot(&self) -> Vec<i16> {
         lock(&self.buf).ring.snapshot()
     }
@@ -211,15 +251,27 @@ where
 fn supervise<F: Fn(MeetingStatus)>(control: &AudioControl, on_status: &F) {
     let _ = initialize_mta();
     let mut attempt = 0usize;
-    let mut last_emit = Instant::now();
+    let mut last_sent: Option<MeetingStatus> = None;
+
+    let emit_if_changed = |st: MeetingStatus, last: &mut Option<MeetingStatus>| {
+        let changed = match last {
+            Some(prev) => {
+                prev.state != st.state
+                    || prev.buffer_sec != st.buffer_sec
+                    || prev.buffer_cap_sec != st.buffer_cap_sec
+            }
+            None => true,
+        };
+        if changed {
+            *last = Some(st.clone());
+            on_status(st);
+        }
+    };
 
     loop {
         let Some(epoch) = control.active_epoch() else {
-            if last_emit.elapsed() >= Duration::from_millis(250) {
-                last_emit = Instant::now();
-                on_status(control.status());
-            }
-            thread::sleep(Duration::from_millis(100));
+            emit_if_changed(control.status(), &mut last_sent);
+            thread::sleep(Duration::from_millis(120));
             continue;
         };
 
@@ -227,19 +279,19 @@ fn supervise<F: Fn(MeetingStatus)>(control: &AudioControl, on_status: &F) {
         match outcome {
             Ok(Ok(SessionEnd::Disabled)) => {
                 attempt = 0;
-                on_status(control.status());
+                emit_if_changed(control.status(), &mut last_sent);
             }
             Ok(Ok(SessionEnd::DeviceChanged)) => {
                 if control.active_epoch() == Some(epoch) {
                     control.set_status_state("recovering");
-                    on_status(control.status());
+                    emit_if_changed(control.status(), &mut last_sent);
                 }
                 attempt = 0;
             }
             Ok(Err(_)) | Err(_) => {
                 if control.active_epoch() == Some(epoch) {
                     control.set_status_state("device_lost");
-                    on_status(control.status());
+                    emit_if_changed(control.status(), &mut last_sent);
                     let secs = BACKOFF_SECS[attempt.min(BACKOFF_SECS.len() - 1)];
                     attempt += 1;
                     thread::sleep(Duration::from_secs(secs));
@@ -299,12 +351,24 @@ fn run_session<F: Fn(MeetingStatus)>(
     let mut last_poll = Instant::now();
     let mut last_tick = Instant::now();
     let mut last_emit = Instant::now();
+    let mut prev_wall_ms = now_wall_ms();
+    let mut prev_mono_ms = 0u64;
+    let mut last_sent_state = String::new();
+    let mut last_sent_sec = u32::MAX;
+    let mut last_sent_cap = u32::MAX;
 
     let outcome = loop {
         if control.active_epoch() != Some(epoch) {
             break Ok(SessionEnd::Disabled);
         }
         let _ = event.wait_for_event(EVENT_TIMEOUT_MS);
+        let cur_wall_ms = now_wall_ms();
+        let cur_mono_ms = clock.elapsed().as_millis() as u64;
+        if control.handle_sleep_wake(prev_wall_ms, prev_mono_ms, cur_wall_ms, cur_mono_ms) {
+            break Ok(SessionEnd::Disabled);
+        }
+        prev_wall_ms = cur_wall_ms;
+        prev_mono_ms = cur_mono_ms;
         if control.active_epoch() != Some(epoch) {
             break Ok(SessionEnd::Disabled);
         }
@@ -344,9 +408,18 @@ fn run_session<F: Fn(MeetingStatus)>(
         };
 
         control.update_meter("capturing", buf_secs, meter.value());
-        if last_emit.elapsed() >= Duration::from_millis(200) {
-            last_emit = Instant::now();
-            on_status(control.status());
+        if last_emit.elapsed() >= Duration::from_millis(250) {
+            let st = control.status();
+            if st.state != last_sent_state
+                || st.buffer_sec != last_sent_sec
+                || st.buffer_cap_sec != last_sent_cap
+            {
+                last_sent_state = st.state.clone();
+                last_sent_sec = st.buffer_sec;
+                last_sent_cap = st.buffer_cap_sec;
+                last_emit = Instant::now();
+                on_status(st);
+            }
         }
 
         if last_poll.elapsed() >= DEVICE_POLL {
@@ -434,6 +507,29 @@ mod tests {
         let trimmed = trim_silence(&snap, TARGET_RATE, SILENCE_RMS_THRESHOLD);
         assert!(trimmed.is_empty());
         assert!(!has_enough_speech(trimmed, TARGET_RATE));
+    }
+
+    #[test]
+    fn sleep_wake_turns_meeting_off_and_wipes_audio() {
+        let ctrl = AudioControl::new(30);
+        let e1 = ctrl.enable();
+        ctrl.push_if_active(e1, &[3000i16; 16_000]).unwrap();
+        assert!(ctrl.is_enabled());
+        assert_eq!(ctrl.snapshot().len(), 16_000);
+
+        // Normal tick (1 second wall, 1 second monotonic) keeps Meeting on and audio intact.
+        assert!(!ctrl.handle_sleep_wake(10_000, 1_000, 11_000, 2_000));
+        assert!(ctrl.is_enabled());
+        assert_eq!(ctrl.snapshot().len(), 16_000);
+
+        // Sleep jump (30 seconds wall, 1 second monotonic) turns Meeting off and wipes audio.
+        assert!(ctrl.handle_sleep_wake(11_000, 2_000, 41_000, 3_000));
+        assert!(!ctrl.is_enabled());
+        assert_eq!(ctrl.status().state, "off");
+        assert!(ctrl.snapshot().is_empty());
+        // Stale epoch write from before sleep is rejected.
+        assert!(ctrl.push_if_active(e1, &[123i16; 500]).is_none());
+        assert!(ctrl.snapshot().is_empty());
     }
 
     #[test]

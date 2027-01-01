@@ -7,31 +7,43 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <div id="frame" class="frame side-right">
-      <div class="topbar-slot">
-        <header id="topbar" class="topbar" data-interactive="true">
-          <div id="drag-row" class="topbar-row topbar-row-main">
-            <div class="tabs">
-              <button id="tab-phone" class="tab-btn" type="button">Phone</button>
-              <button id="tab-ai" class="tab-btn active" type="button">AI</button>
-            </div>
-            <span id="meeting-badge" class="meeting-badge">
-              <span id="meeting-dot" class="meeting-dot"></span>
-              <span id="meeting-label">Off</span>
-            </span>
-            <button id="panic-btn" class="panic-btn" type="button">Panic</button>
+    <div id="frame" class="frame side-right topbar-autohide sidebar-autohide">
+      <header id="topbar" class="topbar" data-interactive="true">
+        <div id="drag-row" class="topbar-row topbar-row-main">
+          <button id="panic-btn" class="panic-btn" type="button">
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 1.5L2.5 3.8v3.9c0 3.4 2.3 5.8 5.5 6.8 3.2-1 5.5-3.4 5.5-6.8V3.8L8 1.5z" />
+            </svg>
+            <span>Panic</span>
+          </button>
+          <span class="drag-handle" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+              <circle cx="5.5" cy="3.5" r="1.2" /><circle cx="10.5" cy="3.5" r="1.2" />
+              <circle cx="5.5" cy="8" r="1.2" /><circle cx="10.5" cy="8" r="1.2" />
+              <circle cx="5.5" cy="12.5" r="1.2" /><circle cx="10.5" cy="12.5" r="1.2" />
+            </svg>
+          </span>
+          <div class="tabs">
+            <button id="tab-phone" class="tab-btn" type="button">Phone</button>
+            <button id="tab-ai" class="tab-btn active" type="button">AI</button>
           </div>
-          <div id="topbar-extra" class="topbar-row topbar-row-extra">
-            <div class="look-split">
-              <button id="look-toggle-btn" class="bar-btn" type="button">See-thru</button>
-              <button id="display-menu-btn" class="bar-btn caret-btn" type="button">▾</button>
-            </div>
-            <button id="collapse-btn" class="bar-btn" type="button">Collapse</button>
-            <button id="settings-btn" class="bar-btn" type="button">Settings</button>
-            <button id="hide-btn" class="bar-btn" type="button">Hide</button>
+          <span id="meeting-badge" class="meeting-badge">
+            <span id="meeting-dot" class="meeting-dot"></span>
+            <span id="meeting-label">Off</span>
+            <span class="audio-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+          </span>
+        </div>
+
+        <div id="topbar-extra" class="topbar-row topbar-row-extra">
+          <div class="look-split">
+            <button id="look-toggle-btn" class="bar-btn active" type="button">See-thru</button>
+            <button id="display-menu-btn" class="bar-btn caret-btn" type="button">▾ Display</button>
           </div>
-        </header>
-      </div>
+          <button id="collapse-btn" class="bar-btn" type="button">Collapse</button>
+          <button id="settings-btn" class="bar-btn" type="button">Settings</button>
+          <button id="hide-btn" class="bar-btn" type="button">Hide</button>
+        </div>
+      </header>
 
       <!-- Display panel popup (in-page, hidden from capture) -->
       <div id="display-panel" class="display-panel" data-interactive="true" hidden>
@@ -43,10 +55,14 @@
           </div>
         </div>
         <div class="panel-row">
-          <span class="panel-label">Opacity <span id="opacity-val">88%</span></span>
-          <input id="opacity-slider" type="range" min="20" max="100" step="1" value="88" />
+          <span class="panel-label">Card <span id="opacity-val">72%</span></span>
+          <input id="opacity-slider" type="range" min="20" max="100" step="1" value="72" />
         </div>
         <div class="panel-hint" id="opacity-hint" hidden>Solid mode is 100% opaque.</div>
+        <div class="panel-row">
+          <span class="panel-label">Phone <span id="phone-opacity-val">92%</span></span>
+          <input id="phone-opacity-slider" type="range" min="20" max="100" step="1" value="92" />
+        </div>
         <div class="panel-row">
           <span class="panel-label">Text <span id="text-size-val">100%</span></span>
           <input id="text-size-slider" type="range" min="85" max="135" step="5" value="100" />
@@ -62,6 +78,11 @@
 
       <div id="body-row" class="body-row">
         <main class="interior">
+          <!-- Critical warning banner (capture exposed or hotkey conflict) -->
+          <div id="protect-warning" class="protect-warning" hidden></div>
+          <div id="hotkey-warning" class="hotkey-warning" hidden></div>
+          <div id="notice-box" class="notice-box" hidden></div>
+
           <!-- AI tab content -->
           <div id="ai-pane" class="ai-pane">
             <div id="question-row" class="question-row" data-interactive="true">
@@ -76,11 +97,8 @@
               <button id="send-btn" class="send-btn" type="button">Send</button>
             </div>
 
-            <div id="notice-box" class="notice-box" hidden></div>
-            <div id="hotkey-warning" class="hotkey-warning" hidden></div>
             <div id="ai-error" class="ai-error" hidden></div>
 
-            <!-- Live streaming answer card (text stays click-through) -->
             <div id="streaming-card" class="answer-card streaming-card" hidden>
               <div id="streaming-head" class="card-head">
                 <span id="streaming-stage" class="card-tag">Thinking…</span>
@@ -89,26 +107,32 @@
               <div id="streaming-body" class="card-body"></div>
             </div>
 
-            <!-- Collapsed history gate shown after Panic -->
             <button id="show-history-btn" class="show-history-btn" data-interactive="true" type="button" hidden>
               Show history
             </button>
 
-            <!-- Scrollable history (body text click-through; scrollbar strip + Copy buttons interactive) -->
             <div id="history-scroll" class="history-scroll"></div>
           </div>
 
-          <!-- Phone tab placeholder -->
+          <!-- Phone tab: zero wasted empty space around the phone picture -->
           <div id="phone-pane" class="phone-pane" hidden>
-            <div class="interior-label">Phone mirroring arrives in Step 3</div>
-          </div>
-
-          <div id="diag-readout" class="diag-readout">
-            <div id="diag-flags" class="diag-line">Checking window flags...</div>
-            <div id="diag-geom" class="diag-line">--</div>
-            <div id="diag-error" class="diag-error" hidden></div>
+            <div class="phone-status-row">
+              <span id="phone-dot" class="phone-dot red"></span>
+              <span id="phone-status-text" class="phone-status-text">Ready</span>
+              <span id="phone-control-pill" class="phone-control-pill">Control: Off</span>
+            </div>
+            <div id="phone-device-bar" class="phone-device-bar" data-interactive="true" hidden></div>
+            <div id="phone-stage" class="phone-stage">
+              <canvas id="phone-canvas" class="phone-canvas"></canvas>
+              <div id="phone-empty-label" class="interior-label">Hover side edge → Start</div>
+            </div>
           </div>
         </main>
+
+        <!-- Hover / click toggle handle pinned right beside the buttons -->
+        <button id="sidebar-handle" class="sidebar-handle" data-interactive="true" type="button" aria-label="Toggle buttons">
+          <span class="handle-chev" id="handle-chev">‹</span>
+        </button>
 
         <aside id="sidebar" class="sidebar" data-interactive="true"></aside>
       </div>
@@ -125,6 +149,13 @@
     </div>
 
     <div id="pill" class="pill" data-interactive="true" hidden>
+      <span class="drag-handle" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
+          <circle cx="5.5" cy="3.5" r="1.2" /><circle cx="10.5" cy="3.5" r="1.2" />
+          <circle cx="5.5" cy="8" r="1.2" /><circle cx="10.5" cy="8" r="1.2" />
+          <circle cx="5.5" cy="12.5" r="1.2" /><circle cx="10.5" cy="12.5" r="1.2" />
+        </svg>
+      </span>
       <span id="pill-tab" class="pill-tab">AI</span>
       <span id="pill-meeting-badge" class="meeting-badge pill-meeting">
         <span id="pill-meeting-dot" class="meeting-dot"></span>
@@ -136,6 +167,7 @@
 
     <script src="shared/geometry.js"></script>
     <script src="shared/layout.js"></script>
+    <script src="shared/protocol.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

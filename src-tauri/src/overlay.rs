@@ -21,7 +21,7 @@ use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow,
 };
 
-const TICK: Duration = Duration::from_millis(25);
+const TICK: Duration = Duration::from_millis(12);
 const DIAG_EVERY: Duration = Duration::from_millis(200);
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(600);
 const GEOMETRY_GUARD: Duration = Duration::from_millis(250);
@@ -30,6 +30,13 @@ const AFFINITY_EXCLUDE_FROM_CAPTURE: u32 = 17;
 /// Wait briefly after `begin_text_input` before treating a different foreground window as a click
 /// away, giving Windows time to complete `SetForegroundWindow`.
 const FOCUS_GRACE_MS: u64 = 350;
+
+fn now_wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() * 1000 + u64::from(d.subsec_millis()))
+        .unwrap_or(0)
+}
 
 pub const OVERLAY_LABEL: &str = "overlay";
 pub const SETTINGS_LABEL: &str = "settings";
@@ -179,6 +186,7 @@ pub struct OverlayState {
     pub text_input: Mutex<TextInputState>,
     pub shell: Mutex<ShellState>,
     pub ignore_geometry_until: Mutex<Instant>,
+    pub needs_hit_reset: std::sync::atomic::AtomicBool,
     start_instant: Instant,
 }
 
@@ -190,6 +198,7 @@ impl OverlayState {
             text_input: Mutex::new(TextInputState::default()),
             shell: Mutex::new(ShellState::new(initial_tab)),
             ignore_geometry_until: Mutex::new(Instant::now()),
+            needs_hit_reset: std::sync::atomic::AtomicBool::new(false),
             start_instant: Instant::now(),
         }
     }
@@ -282,22 +291,36 @@ pub fn refresh_diag(window: &WebviewWindow, state: &OverlayState) {
     }
 }
 
-/// Shows Wally WITHOUT stealing keyboard focus (`SW_SHOWNOACTIVATE`), then re-applies and
-/// verifies capture hiding, no-Alt+Tab, no-focus, and always-on-top.
+/// Shows Wally WITHOUT stealing keyboard focus, keeping `tao`'s internal `WindowFlags::VISIBLE`
+/// in sync so `set_ignore_cursor_events` on mouse move NEVER re-hides the window!
 pub fn show_no_activate(window: &WebviewWindow, state: &OverlayState) {
     let mut errors = Vec::new();
-    // Ensure non-activating and protected styles are set BEFORE showing.
-    let _ = window.set_content_protected(true);
-    let _ = window.set_skip_taskbar(true);
-    let _ = window.set_always_on_top(true);
+    // Ensure non-focusable (`MARKER_DONT_FOCUS`) is set BEFORE `window.show()` so tao uses
+    // `ShowWindow(SW_SHOWNOACTIVATE)` AND updates `WindowFlags::VISIBLE = true`.
+    if let Err(e) = window.set_content_protected(true) {
+        errors.push(format!("content protection: {e}"));
+    }
+    if let Err(e) = window.set_focusable(false) {
+        errors.push(format!("non-focusable: {e}"));
+    }
+    if let Err(e) = window.set_skip_taskbar(true) {
+        errors.push(format!("skip taskbar: {e}"));
+    }
+    if let Err(e) = window.set_always_on_top(true) {
+        errors.push(format!("always on top: {e}"));
+    }
     win32::harden(window, false, &mut errors);
-    win32::show_window_no_activate(window);
-    // Re-apply after showing in case Windows or tao reset any style bits.
-    let _ = window.set_content_protected(true);
-    let _ = window.set_skip_taskbar(true);
-    let _ = window.set_always_on_top(true);
-    let _ = window.set_ignore_cursor_events(false);
+    if let Err(e) = window.show() {
+        errors.push(format!("show: {e}"));
+    }
+    if let Err(e) = window.set_ignore_cursor_events(false) {
+        errors.push(format!("accept mouse: {e}"));
+    }
     win32::harden(window, false, &mut errors);
+    win32::ensure_topmost_no_activate(window);
+    state
+        .needs_hit_reset
+        .store(true, std::sync::atomic::Ordering::SeqCst);
 
     lock(&state.shell).show();
     lock(&state.diag).error = errors.join("; ");
@@ -331,11 +354,43 @@ pub fn apply_tab_geometry(window: &WebviewWindow, state: &OverlayState, geom: &W
     let scale = window.scale_factor().unwrap_or(1.0);
     let fallback_w = (f64::from(w) * scale).round() as u32;
     let (dx, dy) = default_position_for(window, fallback_w);
-    let x = geom.x.unwrap_or(dx);
-    let y = geom.y.unwrap_or(dy);
+    let (x, y) = clamp_position_to_screen(window, geom.x, geom.y, dx, dy, fallback_w);
     let _ = window.set_position(PhysicalPosition::new(x, y));
     win32::reapply_window_styles(window, state.is_text_input_active());
     refresh_diag(window, state);
+}
+
+fn clamp_position_to_screen(
+    window: &WebviewWindow,
+    saved_x: Option<i32>,
+    saved_y: Option<i32>,
+    fallback_x: i32,
+    fallback_y: i32,
+    width_px: u32,
+) -> (i32, i32) {
+    let (Some(x), Some(y)) = (saved_x, saved_y) else {
+        return (fallback_x, fallback_y);
+    };
+    let Ok(monitors) = window.available_monitors() else {
+        return (x, y);
+    };
+    if monitors.is_empty() {
+        return (x, y);
+    }
+    let w = i32::try_from(width_px).unwrap_or(370);
+    let on_any = monitors.iter().any(|m| {
+        let a = m.work_area();
+        let left = a.position.x;
+        let top = a.position.y;
+        let right = left + i32::try_from(a.size.width).unwrap_or(1366);
+        let bottom = top + i32::try_from(a.size.height).unwrap_or(768);
+        x + w > left + 40 && x < right - 40 && y >= top - 10 && y < bottom - 40
+    });
+    if on_any {
+        (x, y)
+    } else {
+        (fallback_x, fallback_y)
+    }
 }
 
 pub fn apply_pill_geometry(
@@ -464,6 +519,8 @@ pub fn restore_from_tray(app: &AppHandle) {
         (sh.collapsed, sh.active_tab.clone())
     };
     let snap = settings.snapshot();
+    // Always re-show and raise to topmost without stealing focus or restarting anything.
+    // Never lock the user out if DWM dropped Z-order or visibility fell out of sync.
     if collapsed {
         apply_pill_geometry(
             &window,
@@ -480,7 +537,7 @@ pub fn restore_from_tray(app: &AppHandle) {
         serde_json::json!({
             "activeTab": active_tab,
             "collapsed": collapsed,
-            "meetingOn": false,
+            "meetingOn": lock(&state.shell).meeting_on,
         }),
     );
 }
@@ -499,13 +556,18 @@ pub fn toggle_settings_window(app: &AppHandle) {
     let Some(w) = app.get_webview_window(SETTINGS_LABEL) else {
         return;
     };
-    if w.is_visible().unwrap_or(false) {
+    let visible = w.is_visible().unwrap_or(false);
+    let focused = w.is_focused().unwrap_or(false);
+    if visible && focused {
         let _ = w.hide();
     } else {
+        let _ = w.unminimize();
         harden_settings_window(&w);
         let _ = w.show();
         let _ = w.set_focus();
-        let _ = w.emit("settings_opened", serde_json::json!({}));
+        if !visible {
+            let _ = w.emit("settings_opened", serde_json::json!({}));
+        }
     }
 }
 
@@ -532,15 +594,24 @@ pub fn hide_settings_window(app: &AppHandle) {
 /// 2. Stops audio capture AND wipes the ring buffer directly inside this single function.
 /// 3. Cancels any active AI request, discards partial answer & late results, clears Retry,
 ///    Held screenshot, Heard line, follow-up context, and collapses completed history.
+/// 4. Immediately stops the phone session (non-blocking), blocks late video frames, clears
+///    Freeze & Control, and never auto-reconnects.
 pub fn panic_core(
     state: &OverlayState,
     ai: &crate::ai::AiController,
     audio: &crate::audio::loopback::AudioControl,
-) -> (bool, bool, crate::ai::AiSnapshot) {
+    phone: &crate::phone::session::SessionManager,
+) -> (
+    bool,
+    bool,
+    crate::ai::AiSnapshot,
+    crate::phone::status::StatusSnapshot,
+) {
     let (was_visible, was_collapsed) = lock(&state.shell).on_panic();
     audio.stop_and_wipe();
     let ai_snap = ai.panic_reset();
-    (was_visible, was_collapsed, ai_snap)
+    let phone_snap = phone.panic_stop_async();
+    (was_visible, was_collapsed, ai_snap, phone_snap)
 }
 
 /// Single Panic entry point called by the Panic button (top bar & pill) and `Ctrl+Alt+B`.
@@ -548,8 +619,9 @@ pub fn trigger_panic(app: &AppHandle) {
     let state = app.state::<Arc<OverlayState>>();
     let ai = app.state::<Arc<crate::ai::AiController>>();
     let audio = app.state::<Arc<crate::audio::loopback::AudioControl>>();
-    let (_was_visible, was_collapsed, ai_snap) =
-        panic_core(state.inner(), ai.inner(), audio.inner());
+    let phone = app.state::<Arc<crate::phone::session::SessionManager>>();
+    let (_was_visible, was_collapsed, ai_snap, phone_snap) =
+        panic_core(state.inner(), ai.inner(), audio.inner(), phone.inner());
 
     // Close Settings immediately and discard any unsaved text inside it.
     if let Some(settings_win) = app.get_webview_window(SETTINGS_LABEL) {
@@ -567,6 +639,8 @@ pub fn trigger_panic(app: &AppHandle) {
         refresh_diag(&window, state.inner());
         let _ = window.emit("meeting_status", audio.status());
         let _ = window.emit("ai_state", ai_snap);
+        let _ = window.emit("phone_status", phone_snap);
+        let _ = window.emit("phone_panic_clear", serde_json::json!({}));
         let _ = window.emit(
             "panic",
             serde_json::json!({
@@ -629,14 +703,18 @@ pub fn end_text_input(window: &WebviewWindow, state: &OverlayState, restore_focu
 }
 
 pub fn spawn_hit_test(
+    app: AppHandle,
     window: WebviewWindow,
     state: Arc<OverlayState>,
     settings: Arc<SettingsState>,
+    audio: Arc<crate::audio::loopback::AudioControl>,
 ) {
     let _ = thread::Builder::new()
         .name("wally-hit-test".to_string())
         .spawn(move || loop {
-            let _ = catch_unwind(AssertUnwindSafe(|| hit_loop(&window, &state, &settings)));
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                hit_loop(&app, &window, &state, &settings, &audio)
+            }));
             let _ = window.set_ignore_cursor_events(false);
             win32::reapply_window_styles(&window, state.is_text_input_active());
             {
@@ -648,15 +726,48 @@ pub fn spawn_hit_test(
         });
 }
 
-fn hit_loop(window: &WebviewWindow, state: &OverlayState, settings: &SettingsState) {
+fn hit_loop(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    state: &OverlayState,
+    settings: &SettingsState,
+    audio: &crate::audio::loopback::AudioControl,
+) {
     let mut interactive = true;
     let mut last_emit = Instant::now();
     let mut last_geom: Option<(PhysicalPosition<i32>, PhysicalSize<u32>)> = None;
     let mut dirty_since: Option<Instant> = None;
+    let mono_start = Instant::now();
+    let mut prev_wall = now_wall_ms();
+    let mut prev_mono = 0u64;
     lock(&state.diag).hit_running = true;
 
     loop {
         let started = Instant::now();
+
+        let cur_wall = now_wall_ms();
+        let cur_mono = mono_start.elapsed().as_millis() as u64;
+        if audio.handle_sleep_wake(prev_wall, prev_mono, cur_wall, cur_mono) {
+            lock(&state.shell).meeting_on = false;
+            let _ = window.emit("meeting_status", audio.status());
+            let _ = window.emit(
+                "notice",
+                serde_json::json!({
+                    "text": "Meeting turned off after sleep. Audio buffer wiped."
+                }),
+            );
+            apply_flags(window, state);
+            let snap = settings.snapshot();
+            let _ = crate::hotkeys::register_hotkeys(app, &snap.panic_hotkey, &snap.show_hotkey);
+        } else if crate::audio::loopback::detect_sleep_wake(
+            prev_wall, prev_mono, cur_wall, cur_mono,
+        ) {
+            apply_flags(window, state);
+            let snap = settings.snapshot();
+            let _ = crate::hotkeys::register_hotkeys(app, &snap.panic_hotkey, &snap.show_hotkey);
+        }
+        prev_wall = cur_wall;
+        prev_mono = cur_mono;
 
         let lost_focus_to_other = if state.is_text_input_active() {
             let is_own_fg = win32::is_own_window_foreground(window);
@@ -697,6 +808,23 @@ fn hit_loop(window: &WebviewWindow, state: &OverlayState, settings: &SettingsSta
             dirty_since = None;
         }
 
+        // Skip hit-test / style toggles while Wally is hidden so DWM and tao stay in sync.
+        if !is_visible {
+            last_geom = None;
+            dirty_since = None;
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+
+        if state
+            .needs_hit_reset
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            interactive = true;
+            let _ = window.set_ignore_cursor_events(false);
+            win32::ensure_topmost_no_activate(window);
+        }
+
         let res = (|| -> Result<bool, String> {
             let rects = lock(&state.rects).clone();
             let cursor = window.cursor_position().map_err(|e| e.to_string())?;
@@ -718,12 +846,14 @@ fn hit_loop(window: &WebviewWindow, state: &OverlayState, settings: &SettingsSta
                 if want != interactive && window.set_ignore_cursor_events(!want).is_ok() {
                     interactive = want;
                     win32::reapply_window_styles(window, state.is_text_input_active());
+                    win32::ensure_topmost_no_activate(window);
                 }
             }
             Err(_) => {
                 if !interactive && window.set_ignore_cursor_events(false).is_ok() {
                     interactive = true;
                     win32::reapply_window_styles(window, state.is_text_input_active());
+                    win32::ensure_topmost_no_activate(window);
                 }
             }
         }
@@ -759,9 +889,9 @@ mod win32 {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, IsChild, IsWindow,
-        SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE,
-        SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TRANSPARENT,
+        SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+        GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WDA_EXCLUDEFROMCAPTURE,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
 
     pub struct StyleReport {
@@ -811,14 +941,23 @@ mod win32 {
         }
     }
 
-    pub fn show_window_no_activate(window: &WebviewWindow) {
-        let Ok(hwnd) = window.hwnd() else {
-            return;
-        };
-        // SAFETY: `hwnd` is a live window handle owned by this process.
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        }
+    pub fn ensure_topmost_no_activate(window: &WebviewWindow) {
+        let w = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let Ok(hwnd) = w.hwnd() else { return };
+            // SAFETY: `hwnd` is a live window handle owned by this process.
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        });
     }
 
     pub fn reapply_window_styles(window: &WebviewWindow, text_input_active: bool) {
@@ -943,7 +1082,7 @@ mod win32 {
         false
     }
     pub fn harden(_: &WebviewWindow, _: bool, _: &mut Vec<String>) {}
-    pub fn show_window_no_activate(_: &WebviewWindow) {}
+    pub fn ensure_topmost_no_activate(_: &WebviewWindow) {}
     pub fn reapply_window_styles(_: &WebviewWindow, _: bool) {}
     pub fn set_focus_mode_styles(_: &WebviewWindow, _: bool) {}
     pub fn foreground_and_self(_: &WebviewWindow) -> (isize, Option<isize>) {
@@ -1079,7 +1218,9 @@ mod tests {
         ai.try_set_heard(&h, "secret spoken question".to_string());
 
         // Call the EXACT Panic core function used by the Panic button and Ctrl+Alt+B hotkey.
-        let (was_visible, _was_collapsed, ai_snap) = panic_core(&ov, &ai, &audio);
+        let phone = crate::phone::session::SessionManager::default();
+        let (was_visible, _was_collapsed, ai_snap, _phone_snap) =
+            panic_core(&ov, &ai, &audio, &phone);
         assert!(was_visible);
         assert!(!lock(&ov.shell).visible);
         assert!(!lock(&ov.shell).meeting_on);
@@ -1090,5 +1231,40 @@ mod tests {
         // Any late audio write from the old epoch is rejected.
         assert!(audio.push_if_active(epoch, &[999i16; 100]).is_none());
         assert!(audio.snapshot().is_empty());
+    }
+
+    #[test]
+    fn panic_core_stops_phone_blocks_late_frames_and_allows_restart() {
+        let ov = OverlayState::new("phone".to_string());
+        let ai = crate::ai::AiController::new(Arc::new(crate::keystore::FakeKeyStore::default()));
+        let audio = crate::audio::loopback::AudioControl::new(15);
+        let phone = crate::phone::session::SessionManager::default();
+
+        // Start a phone session and turn Freeze on.
+        let g1 = phone.begin_test_session();
+        assert!(phone.is_running());
+        assert!(phone.should_emit_frame(g1));
+        assert!(phone.toggle_freeze());
+        assert!(phone.is_frozen());
+
+        // Trigger the exact Panic routine used by button & Ctrl+Alt+B.
+        let (_was_visible, _was_collapsed, _ai_snap, phone_snap) =
+            panic_core(&ov, &ai, &audio, &phone);
+
+        // Phone must be disconnected, unfrozen, control off, and late frames strictly rejected.
+        assert!(!phone.is_running());
+        assert!(!phone.is_frozen());
+        assert!(!phone.is_control_on());
+        assert!(!phone_snap.running);
+        assert!(!phone_snap.frozen);
+        assert!(!phone_snap.control_on);
+        assert!(!phone.should_emit_frame(g1));
+
+        // Start still works cleanly afterwards with a brand new generation.
+        let g2 = phone.begin_test_session();
+        assert!(g2 > g1);
+        assert!(phone.is_running());
+        assert!(!phone.should_emit_frame(g1));
+        assert!(phone.should_emit_frame(g2));
     }
 }
