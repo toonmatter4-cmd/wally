@@ -41,6 +41,7 @@
   var phonePane = document.getElementById('phone-pane');
   var phoneDot = document.getElementById('phone-dot');
   var phoneStatusText = document.getElementById('phone-status-text');
+  var phoneControlPill = document.getElementById('phone-control-pill');
   var phoneDeviceBar = document.getElementById('phone-device-bar');
   var phoneStage = document.getElementById('phone-stage');
   var phoneCanvas = document.getElementById('phone-canvas');
@@ -139,6 +140,8 @@
   var phonePendingFrame = null;
   var phoneFrozenFrame = null;
   var phoneHasFrame = false;
+  var phoneTouchActive = false;
+  var phoneLastTouchMoveMs = 0;
   var phoneLastFrameSize = { w: 0, h: 0 };
   var phoneRafScheduled = false;
   var phoneAutoInverted = false;
@@ -513,7 +516,16 @@
       phoneStatusText.textContent = st.state === 'live' && meta ? baseText + ' · ' + meta : baseText;
     }
     phoneCanvas.classList.toggle('dimmed', st.state === 'reconnecting' || st.state === 'disconnected');
+    var controlActive = !!st.controlOn && !st.frozen;
+    phoneCanvas.classList.toggle('control-on', controlActive);
+    phoneControlPill.classList.toggle('on', controlActive);
+    phoneControlPill.textContent = st.frozen
+      ? 'Frozen'
+      : controlActive
+      ? 'Control: On'
+      : 'Control: Off';
     syncPhoneEmptyLabel();
+    pushInteractiveRects();
     var devs = Array.isArray(st.devices) ? st.devices : [];
     var devsKey = devs
       .map(function (d) {
@@ -606,6 +618,17 @@
       if (strip) {
         domRects.push(strip);
       }
+    }
+    // Only include the phone picture box when Control phone is ON AND NOT Frozen.
+    // Empty margins and frozen pictures always stay click-through.
+    if (
+      settings.activeTab === 'phone' &&
+      phoneStatus.controlOn &&
+      !phoneStatus.frozen &&
+      phoneHasFrame &&
+      isVisibleElement(phoneCanvas)
+    ) {
+      domRects.push(phoneCanvas.getBoundingClientRect());
     }
     return toPhysicalRects(domRects, dpr);
   }
@@ -712,6 +735,36 @@
       }
     } else if (btnDef.id === 'freeze') {
       invoke('toggle_phone_freeze_cmd').catch(function () {});
+    } else if (btnDef.id === 'controlPhone') {
+      if (phoneStatus.frozen) {
+        showNotice('Unfreeze to turn Control phone on.');
+        return;
+      }
+      invoke('toggle_phone_control_cmd').catch(function () {});
+    } else if (btnDef.id === 'scrollUp') {
+      if (phoneStatus.frozen) return;
+      invoke('phone_scroll_button_cmd', { direction: 1.0 }).catch(function (err) {
+        showNotice(String(err || 'Scroll blocked by the phone'));
+      });
+    } else if (btnDef.id === 'scrollDown') {
+      if (phoneStatus.frozen) return;
+      invoke('phone_scroll_button_cmd', { direction: -1.0 }).catch(function (err) {
+        showNotice(String(err || 'Scroll blocked by the phone'));
+      });
+    } else if (btnDef.id === 'scrollLeft') {
+      if (phoneStatus.frozen) return;
+      invoke('phone_scroll_button_cmd', { direction: 1.0, axis: 'x' }).catch(function (err) {
+        showNotice(String(err || 'Scroll blocked by the phone'));
+      });
+    } else if (btnDef.id === 'scrollRight') {
+      if (phoneStatus.frozen) return;
+      invoke('phone_scroll_button_cmd', { direction: -1.0, axis: 'x' }).catch(function (err) {
+        showNotice(String(err || 'Scroll blocked by the phone'));
+      });
+    } else if (btnDef.id === 'fastClear') {
+      invoke('toggle_phone_quality_cmd').catch(function (err) {
+        showNotice(String(err || 'Could not switch quality.'));
+      });
     }
   }
 
@@ -785,6 +838,16 @@
           ? isFreezeOn
             ? 'Unfreeze'
             : 'Freeze'
+          : def.id === 'controlPhone'
+          ? isControlOn
+            ? 'Control: On'
+            : 'Control phone'
+          : def.id === 'fastClear'
+          ? (settings.phone && settings.phone.qualityMode === 'fast'
+              ? 'Mode: Fast'
+              : settings.phone && settings.phone.qualityMode === 'clear'
+              ? 'Mode: Clear'
+              : 'Fast / Clear')
           : def.label;
       var nextIcon = def.id === 'startStop' ? (isPhoneLive ? ICONS.stop : ICONS.startStop) : null;
       if (nextIcon && ref.iconWrap.innerHTML !== nextIcon) ref.iconWrap.innerHTML = nextIcon;
@@ -1246,7 +1309,81 @@
     stopTextInput(false);
   });
 
+  // Phone Control mode: tap, swipe, and wheel on the phone picture (OFF at start and when Frozen).
+  function phoneCanvasNormCoords(ev) {
+    var r = phoneCanvas.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    return {
+      x: Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)),
+      y: Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height))
+    };
+  }
+
+  function endPhoneTouch(ev) {
+    if (!phoneTouchActive) return;
+    phoneTouchActive = false;
+    var pt = ev ? phoneCanvasNormCoords(ev) : null;
+    if (pt) {
+      invoke('phone_touch_event_cmd', { action: 1, normX: pt.x, normY: pt.y }).catch(function () {});
+    } else {
+      invoke('phone_release_touch_cmd').catch(function () {});
+    }
+  }
+
+  phoneCanvas.addEventListener('pointerdown', function (ev) {
+    if (!phoneStatus.controlOn || phoneStatus.frozen || ev.button !== 0) return;
+    var pt = phoneCanvasNormCoords(ev);
+    if (!pt) return;
+    ev.preventDefault();
+    phoneTouchActive = true;
+    try { phoneCanvas.setPointerCapture(ev.pointerId); } catch (e) {}
+    invoke('phone_touch_event_cmd', { action: 0, normX: pt.x, normY: pt.y }).catch(function (err) {
+      phoneTouchActive = false;
+      showNotice(String(err || 'Scroll blocked by the phone'));
+    });
+  });
+
+  phoneCanvas.addEventListener('pointermove', function (ev) {
+    if (!phoneTouchActive || !phoneStatus.controlOn || phoneStatus.frozen) return;
+    var now = performance.now();
+    if (now - phoneLastTouchMoveMs < 12) return;
+    phoneLastTouchMoveMs = now;
+    var pt = phoneCanvasNormCoords(ev);
+    if (!pt) return;
+    invoke('phone_touch_event_cmd', { action: 2, normX: pt.x, normY: pt.y }).catch(function () {});
+  });
+
+  phoneCanvas.addEventListener('pointerup', endPhoneTouch);
+  phoneCanvas.addEventListener('pointercancel', endPhoneTouch);
+  phoneCanvas.addEventListener('lostpointercapture', function () {
+    endPhoneTouch(null);
+  });
+  window.addEventListener('mouseup', function () {
+    if (phoneTouchActive) endPhoneTouch(null);
+  });
+
+  phoneCanvas.addEventListener(
+    'wheel',
+    function (ev) {
+      if (!phoneStatus.controlOn || phoneStatus.frozen) return;
+      ev.preventDefault();
+      if (Math.abs(ev.deltaY) >= Math.abs(ev.deltaX)) {
+        var vy = ev.deltaY < 0 ? 1.0 : -1.0;
+        invoke('phone_scroll_analog_cmd', { delta: vy }).catch(function (err) {
+          showNotice(String(err || 'Scroll blocked by the phone'));
+        });
+      } else {
+        var vx = ev.deltaX < 0 ? 1.0 : -1.0;
+        invoke('phone_scroll_analog_cmd', { delta: vx, axis: 'x' }).catch(function (err) {
+          showNotice(String(err || 'Scroll blocked by the phone'));
+        });
+      }
+    },
+    { passive: false }
+  );
+
   window.addEventListener('blur', function () {
+    if (phoneTouchActive) endPhoneTouch(null);
     if (endingByKey) return;
     if (document.activeElement === questionInput) questionInput.blur();
     stopTextInput(false);
@@ -1349,6 +1486,7 @@
   }).catch(function () {});
 
   listen('phone_panic_clear', function () {
+    phoneTouchActive = false;
     phoneRunning = false;
     phoneActiveGen = -1;
     phoneSpsPps = null;

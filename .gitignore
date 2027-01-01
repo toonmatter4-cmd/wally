@@ -2,5 +2,6 @@ reference/
 node_modules/
 src-tauri/target/
 src-tauri/resources/scrcpy/
+mockup/
 HANDOFF*.md
 START-HERE.md

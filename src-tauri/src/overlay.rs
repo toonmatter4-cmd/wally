@@ -430,6 +430,14 @@ pub fn switch_tab(
     if old_tab != target && !was_collapsed {
         save_current_window_geometry(window, settings, &old_tab);
     }
+    if old_tab == "phone" && target != "phone" {
+        if let Some(phone) = window
+            .app_handle()
+            .try_state::<Arc<crate::phone::session::SessionManager>>()
+        {
+            phone.release_active_touch();
+        }
+    }
 
     let snap = settings.update_and_save(|s| {
         s.active_tab = target.to_string();
@@ -469,6 +477,12 @@ pub fn set_collapsed(
     };
 
     if collapse && !was_collapsed {
+        if let Some(phone) = window
+            .app_handle()
+            .try_state::<Arc<crate::phone::session::SessionManager>>()
+        {
+            phone.release_active_touch();
+        }
         save_current_window_geometry(window, settings, &active_tab);
         let snap = settings.snapshot();
         apply_pill_geometry(window, state, snap.pill_position.x, snap.pill_position.y);
@@ -502,6 +516,12 @@ pub fn set_collapsed(
 pub fn hide_overlay(window: &WebviewWindow, state: &OverlayState) {
     if state.is_text_input_active() {
         end_text_input(window, state, false);
+    }
+    if let Some(phone) = window
+        .app_handle()
+        .try_state::<Arc<crate::phone::session::SessionManager>>()
+    {
+        phone.release_active_touch();
     }
     lock(&state.shell).hide();
     let _ = window.hide();

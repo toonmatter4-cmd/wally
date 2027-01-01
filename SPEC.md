@@ -56,11 +56,13 @@ Cancel appears automatically while an AI request is running.
 - Phone picker when more than one phone is connected. Auto-reconnect as in Sally.
 - Portrait and landscape; resize freely and the picture keeps its proportions (re-fits when the phone rotates). Minimize empty space around the phone picture; any empty margins are click-through.
 - Separate **Phone picture opacity** control (`20–100%`) dims only the phone picture while keeping buttons crisp.
-- **Control phone is off at every start.** Off: clicks on the picture go to the app behind. On: tap, swipe and wheel go to the phone.
+- **Control phone is off at every start, and turns off after every reconnect or quality restart.** Off: clicks on the picture go to the app behind. On: tap, swipe and wheel go to the phone.
+- Any held touch is released automatically on release outside the picture, Control off, rotation, Freeze, Hide, Collapse, tab switch, Panic, and Quit. On disconnect, touch state is cleared.
 - Scroll buttons work whether Control phone is on or off.
-- Freeze stays on when switching tabs.
+- Freeze stays on when switching tabs. **While frozen, no tap, swipe or wheel goes to the phone, and clicks on the picture pass through.**
+- **Fast / Clear** quick toggle switches between Fast and Clear only; Balanced stays in Settings.
 - From Sally: auto-invert of bright screens, dark cutoff, backing strength, edge trim, quality modes (quality mode changes apply immediately while mirroring).
-- No phone audio. No keyboard typing to the phone.
+- No phone audio. No keyboard typing to the phone. Phone clipboard is never synced with the laptop.
 
 ## 5. AI tab
 - **Meeting on/off:** buffers system audio in memory. A visible indicator shows while buffering. Off wipes the buffer. If the laptop sleeps with Meeting on, Meeting turns off automatically and wipes the audio buffer. The microphone is never opened.
@@ -81,7 +83,7 @@ Top bar button and `Ctrl+Alt+B`. It must work from every state and never wait on
 2. Stop Meeting mode, stop audio capture, and wipe the buffer inside the single Panic function (proven by a test).
 3. Cancel any AI request. Discard the partial answer and ignore late results.
 4. Clear the question box, "Heard" text, Retry input and any held screenshot.
-5. Disconnect the phone; clear the picture and held frame; turn Control off.
+5. Disconnect the phone; release any held touch; clear the picture and held frame; turn Control off.
 6. Reset the follow-up context. Keep completed answers in memory, **collapsed** until "Show history" is clicked.
 
 Restore from the tray or press `Ctrl+Alt+I`. Wally comes back in the state it was in before Panic (pill or window). **Nothing restarts automatically.** Do not port Sally's reconnect-after-panic behaviour.

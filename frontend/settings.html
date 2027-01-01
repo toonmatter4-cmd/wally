@@ -332,14 +332,64 @@
             </div>
           </div>
 
+          <div class="card">
+            <h2>Scroll Controls</h2>
+
+            <div class="row">
+              <div>
+                <div class="label">Scroll speed <span id="phone-scroll-speed-val">40%</span></div>
+                <div class="hint">Applies to Scroll buttons and mouse wheel while Control phone is on.</div>
+              </div>
+              <input id="phone-scroll-speed-slider" class="range" type="range" min="10" max="100" step="5" value="40" />
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="label">Button step size</div>
+                <div class="hint">How far each Scroll button click moves the phone page.</div>
+              </div>
+              <div class="segmented">
+                <button id="phone-step-small" class="seg-btn" type="button">Small</button>
+                <button id="phone-step-medium" class="seg-btn" type="button">Medium</button>
+                <button id="phone-step-half" class="seg-btn" type="button">Half</button>
+              </div>
+            </div>
+
+            <div class="row">
+              <div>
+                <div class="label">Reverse scroll direction</div>
+                <div class="hint">Flip up/down and left/right scroll direction.</div>
+              </div>
+              <div class="segmented">
+                <button id="phone-rev-off" class="seg-btn" type="button">Off</button>
+                <button id="phone-rev-on" class="seg-btn" type="button">On</button>
+              </div>
+            </div>
+          </div>
+
           <div class="actions-row">
             <button id="save-phone-btn" class="primary-btn" type="button">Save Phone Settings</button>
             <span id="phone-save-status" class="status-text"></span>
           </div>
 
-          <div class="card muted-card">
-            <h2>Wi-Fi Pairing</h2>
-            <p class="hint">Wireless Android 11+ pairing arrives in Step 3B. Pairing codes are never logged or saved to disk.</p>
+          <div class="card">
+            <h2>Wi-Fi Pairing (Android 11+)</h2>
+            <p class="hint">Enable Wireless debugging on your phone. Pairing codes are never logged or saved to disk.</p>
+            <div class="slot-row">
+              <div class="slot-top">
+                <input id="wifi-pair-addr" class="slot-input" type="text" autocomplete="off" spellcheck="false" placeholder="Pairing IP:port (e.g. 192.168.1.42:37123)" />
+                <input id="wifi-pair-code" class="slot-input" type="password" autocomplete="off" spellcheck="false" placeholder="6-digit code" style="max-width: 120px" />
+                <button id="wifi-pair-btn" class="primary-btn" type="button">Pair</button>
+              </div>
+              <div id="wifi-pair-status" class="slot-status"></div>
+            </div>
+            <div class="slot-row">
+              <div class="slot-top">
+                <input id="wifi-connect-addr" class="slot-input" type="text" autocomplete="off" spellcheck="false" placeholder="Connect IP:port (e.g. 192.168.1.42:41234)" />
+                <button id="wifi-connect-btn" class="primary-btn" type="button">Connect</button>
+              </div>
+              <div id="wifi-connect-status" class="slot-status"></div>
+            </div>
           </div>
         </section>
       </main>

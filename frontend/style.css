@@ -607,6 +607,11 @@ body {
   padding: 0 6px;
   flex-shrink: 0;
 }
+.phone-control-pill.on {
+  background: var(--sys-blue-tint);
+  border-color: var(--sys-blue-border);
+  color: #dce8ff;
+}
 
 .phone-device-bar {
   pointer-events: auto;
@@ -640,8 +645,14 @@ body {
   pointer-events: none;
   background: transparent;
   border-radius: 10px;
+  border: 1.5px solid transparent;
   opacity: var(--phone-opacity);
-  transition: opacity 0.12s ease;
+  transition: opacity 0.12s ease, border-color 0.12s ease;
+}
+.phone-canvas.control-on {
+  pointer-events: auto;
+  border-color: var(--sys-blue-border);
+  touch-action: none;
 }
 
 .phone-canvas.dimmed {

@@ -1,15 +1,20 @@
-//! Single-owner supervised USB mirroring session with reconnect backoff (1, 2, 4, 5, 5... s).
-//! Ported from `reference/sally/src-tauri/src/session.rs` for Step 3A:
-//! - Video only (`audio=false`, `control=false` locked off in 3A; 3B adds Control & scrolling).
-//! - Monotonic generation guard (`active_gen`) + `running` flag ensure late video frames from
-//!   before Stop or Panic are NEVER emitted or drawn, while Start still works afterwards.
-//! - Panic calls `panic_stop_async()`, which stops immediately without waiting on `adb`, clears
-//!   Freeze and Control, and never auto-reconnects (NO `reconnect_after_panic`).
+//! Single-owner supervised USB/Wi-Fi mirroring session with reconnect backoff (1, 2, 4, 5, 5... s).
+//! Ported from `reference/sally/src-tauri/src/session.rs` for Step 3B:
+//! - Video + control socket (`audio=false`, `control=true`, `clipboard_autosync=false`).
+//! - Control phone starts Off at every start, and turns Off after every reconnect or quality restart.
+//! - While Frozen, no tap, swipe, or wheel is sent to the phone.
+//! - Any held touch is automatically released (`ACTION_UP`) on release outside, Control off,
+//!   rotation, Freeze, Hide, Collapse, tab switch, Stop, Panic, and Quit. On disconnect, touch
+//!   state is cleared cleanly.
 //! - Never runs `adb kill-server` (only kills Wally's own child process and removes its forward).
 
 use crate::phone::adb::{
     parse_adb_devices, resolve_scrcpy_folder, run_adb, validate_scrcpy_folder, DeviceSelection,
     ScrcpyFolderInfo, PINNED_SCRCPY_VERSION,
+};
+use crate::phone::control::{
+    encode_scroll_event, encode_touch_event, map_norm_to_screen, ACTION_DOWN, ACTION_MOVE,
+    ACTION_UP, SCROLL_BLOCKED_MSG,
 };
 use crate::phone::status::{msg, ConnectionState, DeviceChoice, StatusSnapshot};
 use crate::phone::video::{
@@ -17,6 +22,7 @@ use crate::phone::video::{
     StreamHeader,
 };
 use crate::settings_store::{compute_max_size, PhoneSettings};
+use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -80,12 +86,33 @@ pub fn accept_frame_for_gen(my_gen: u64, active_gen: u64, stopped: bool, running
     running && !stopped && my_gen == active_gen
 }
 
+/// Pure helper building the `scrcpy-server` shell command (tested for privacy flags).
+pub fn build_server_command(scid: &str, max_size: u32, bitrate: u32, max_fps: u32) -> String {
+    format!(
+        "CLASSPATH={SERVER_REMOTE} app_process / com.genymobile.scrcpy.Server {PINNED_SCRCPY_VERSION} \
+         scid={scid} log_level=info video=true audio=false control=true \
+         video_codec=h264 max_size={max_size} video_bit_rate={bitrate} max_fps={max_fps} \
+         stay_awake=true clipboard_autosync=false tunnel_forward=true"
+    )
+}
+
+/// Last active finger touch coordinates `(x, y, screen_w, screen_h)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveTouch {
+    pub x: i32,
+    pub y: i32,
+    pub screen_w: u16,
+    pub screen_h: u16,
+}
+
 /// Owns the single active mirroring loop. Safe to share via `Arc`.
 pub struct SessionManager {
     active_gen: Arc<AtomicU64>,
     running: Arc<AtomicBool>,
     stop_flag: Arc<Mutex<Arc<AtomicBool>>>,
     child: Arc<Mutex<Option<Child>>>,
+    control_writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    active_touch: Arc<Mutex<Option<ActiveTouch>>>,
     video_size: Arc<Mutex<(u32, u32)>>,
     worker: Mutex<Option<JoinHandle<()>>>,
     status: Arc<Mutex<StatusSnapshot>>,
@@ -105,6 +132,8 @@ impl Default for SessionManager {
             running: Arc::new(AtomicBool::new(false)),
             stop_flag: Arc::new(Mutex::new(Arc::new(AtomicBool::new(true)))),
             child: Arc::new(Mutex::new(None)),
+            control_writer: Arc::new(Mutex::new(None)),
+            active_touch: Arc::new(Mutex::new(None)),
             video_size: Arc::new(Mutex::new((720, 1600))),
             worker: Mutex::new(None),
             status: Arc::new(Mutex::new(StatusSnapshot::default())),
@@ -226,9 +255,158 @@ impl SessionManager {
         quality_changed
     }
 
+    /// Releases any held finger touch (`ACTION_UP`) over the control socket, if still connected,
+    /// and clears the tracked touch state so a finger is never left stuck down on the phone.
+    pub fn release_active_touch(&self) -> bool {
+        let Some(touch) = self
+            .active_touch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        else {
+            return false;
+        };
+        let bytes = encode_touch_event(ACTION_UP, touch.x, touch.y, touch.screen_w, touch.screen_h);
+        if let Some(writer) = self
+            .control_writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            let _ = writer.write_all(&bytes);
+            let _ = writer.flush();
+        }
+        true
+    }
+
+    /// Clears the active touch state and drops the control writer on disconnect (turns Control off).
+    pub fn clear_control_on_disconnect(&self) {
+        *self.active_touch.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .control_writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        self.control_on.store(false, Ordering::SeqCst);
+        let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        s.control_on = false;
+    }
+
+    pub fn has_active_touch(&self) -> bool {
+        self.active_touch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    /// Turns Control phone on or off. Turning it off immediately releases any held touch.
+    pub fn set_control_on(&self, on: bool) -> bool {
+        if !on {
+            self.release_active_touch();
+            self.control_on.store(false, Ordering::SeqCst);
+        } else if self.is_running() && !self.is_frozen() {
+            self.control_on.store(true, Ordering::SeqCst);
+        } else {
+            self.control_on.store(false, Ordering::SeqCst);
+        }
+        let actual = self.control_on.load(Ordering::SeqCst);
+        {
+            let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            s.control_on = actual;
+        }
+        self.emit_status();
+        actual
+    }
+
+    pub fn toggle_control(&self) -> bool {
+        let next = !self.control_on.load(Ordering::SeqCst);
+        self.set_control_on(next)
+    }
+
+    /// Sends a scroll event centered on the phone screen.
+    /// Blocked while Frozen; works whether Control phone is on or off.
+    pub fn send_scroll(&self, h_scroll: f32, v_scroll: f32) -> Result<(), String> {
+        if self.is_frozen() {
+            return Ok(());
+        }
+        let (w, h) = *self.video_size.lock().unwrap_or_else(|e| e.into_inner());
+        let sw = w.clamp(1, u16::MAX as u32) as u16;
+        let sh = h.clamp(1, u16::MAX as u32) as u16;
+        let bytes = encode_scroll_event(sw, sh, h_scroll, v_scroll);
+        let mut guard = self
+            .control_writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(writer) = guard.as_mut() else {
+            return Err(SCROLL_BLOCKED_MSG.to_string());
+        };
+        if writer.write_all(&bytes).is_err() {
+            return Err(SCROLL_BLOCKED_MSG.to_string());
+        }
+        Ok(())
+    }
+
+    /// Sends a touch event mapped from normalized `[0.0, 1.0]` coordinates.
+    /// - `ACTION_UP` is always allowed if a touch is active so a held finger can be released.
+    /// - `ACTION_DOWN` and `ACTION_MOVE` are blocked while Frozen or while Control phone is off.
+    pub fn send_touch(&self, action: u8, norm_x: f32, norm_y: f32) -> Result<(), String> {
+        if action == ACTION_UP {
+            if !self.has_active_touch() {
+                return Ok(());
+            }
+            let (w, h) = *self.video_size.lock().unwrap_or_else(|e| e.into_inner());
+            let sw = w.clamp(1, u16::MAX as u32) as u16;
+            let sh = h.clamp(1, u16::MAX as u32) as u16;
+            let (x, y) = map_norm_to_screen(norm_x, norm_y, sw, sh);
+            *self.active_touch.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let bytes = encode_touch_event(ACTION_UP, x, y, sw, sh);
+            let mut guard = self
+                .control_writer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(writer) = guard.as_mut() {
+                let _ = writer.write_all(&bytes);
+                let _ = writer.flush();
+            }
+            return Ok(());
+        }
+
+        if self.is_frozen() || !self.is_control_on() {
+            return Ok(());
+        }
+        if action != ACTION_DOWN && action != ACTION_MOVE {
+            return Ok(());
+        }
+
+        let (w, h) = *self.video_size.lock().unwrap_or_else(|e| e.into_inner());
+        let sw = w.clamp(1, u16::MAX as u32) as u16;
+        let sh = h.clamp(1, u16::MAX as u32) as u16;
+        let (x, y) = map_norm_to_screen(norm_x, norm_y, sw, sh);
+        let bytes = encode_touch_event(action, x, y, sw, sh);
+        let mut guard = self
+            .control_writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(writer) = guard.as_mut() else {
+            return Err(SCROLL_BLOCKED_MSG.to_string());
+        };
+        if writer.write_all(&bytes).is_err() {
+            return Err(SCROLL_BLOCKED_MSG.to_string());
+        }
+        *self.active_touch.lock().unwrap_or_else(|e| e.into_inner()) = Some(ActiveTouch {
+            x,
+            y,
+            screen_w: sw,
+            screen_h: sh,
+        });
+        Ok(())
+    }
+
     /// Forces an immediate stream reconnect when quality changes while mirroring is running.
-    /// Runs child cleanup on a background thread so Settings responds immediately.
+    /// Always releases any held touch and turns Control phone off.
     pub fn force_reconnect(&self) {
+        self.release_active_touch();
+        self.clear_control_on_disconnect();
+        self.emit_status();
         if !self.is_running() {
             return;
         }
@@ -250,6 +428,10 @@ impl SessionManager {
 
     pub fn toggle_freeze(&self) -> bool {
         let next = !self.frozen.load(Ordering::SeqCst);
+        if next {
+            // Release any held touch immediately when freezing the screen.
+            self.release_active_touch();
+        }
         self.frozen.store(next, Ordering::SeqCst);
         {
             let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
@@ -348,11 +530,12 @@ impl SessionManager {
         Ok(my_gen)
     }
 
-    /// Stops mirroring cleanly and blocks late frames from the previous generation.
+    /// Stops mirroring cleanly, releases any held touch, and blocks late frames.
     pub fn stop(&self) {
+        self.release_active_touch();
+        self.clear_control_on_disconnect();
         let next_gen = self.active_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.running.store(false, Ordering::SeqCst);
-        self.control_on.store(false, Ordering::SeqCst);
         {
             let slot = self.stop_flag.lock().unwrap_or_else(|e| e.into_inner());
             slot.store(true, Ordering::SeqCst);
@@ -380,10 +563,16 @@ impl SessionManager {
     ///   NEVER blocks or waits on `adb` or the phone.
     /// - Never restarts or reconnects automatically.
     pub fn panic_stop_async(&self) -> StatusSnapshot {
+        self.release_active_touch();
         let next_gen = self.active_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.running.store(false, Ordering::SeqCst);
         self.frozen.store(false, Ordering::SeqCst);
         self.control_on.store(false, Ordering::SeqCst);
+        *self
+            .control_writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        *self.active_touch.lock().unwrap_or_else(|e| e.into_inner()) = None;
         {
             let slot = self.stop_flag.lock().unwrap_or_else(|e| e.into_inner());
             slot.store(true, Ordering::SeqCst);
@@ -412,8 +601,11 @@ impl SessionManager {
         snap
     }
 
-    /// Cleans up Wally's own child process and forward rule on Quit (never runs `adb kill-server`).
+    /// Releases any held touch and cleans up Wally's child process and forward rule on Quit
+    /// (never runs `adb kill-server`).
     pub fn cleanup_on_exit(&self) {
+        self.release_active_touch();
+        self.clear_control_on_disconnect();
         self.active_gen.fetch_add(1, Ordering::SeqCst);
         self.running.store(false, Ordering::SeqCst);
         {
@@ -480,6 +672,8 @@ impl SessionManager {
                     continue;
                 }
                 Err(SessionError::Retry(reason)) => {
+                    // Phone disconnected or attempt failed: clear touch state & turn Control off.
+                    self.clear_control_on_disconnect();
                     if self.is_cancelled(my_gen, stop) {
                         break;
                     }
@@ -491,10 +685,12 @@ impl SessionManager {
                         s.message = reason;
                         s.devices.clear();
                         s.attempt = attempt;
+                        s.control_on = false;
                     });
                 }
             }
 
+            self.clear_control_on_disconnect();
             cleanup_process(&self.child, adb_path);
             let wait = Duration::from_secs(backoff_secs(attempt));
             attempt = next_attempt(attempt, false);
@@ -563,13 +759,7 @@ impl SessionManager {
         let (short_side, max_fps, bitrate) = crate::settings_store::quality_params(&mode);
         let (vw, vh) = *self.video_size.lock().unwrap_or_else(|e| e.into_inner());
         let max_size = compute_max_size(short_side, vw, vh);
-        // Step 3A: video=true, audio=false, control=false (Control phone arrives in Step 3B).
-        let cmd_str = format!(
-            "CLASSPATH={SERVER_REMOTE} app_process / com.genymobile.scrcpy.Server {PINNED_SCRCPY_VERSION} \
-             scid={scid} log_level=info video=true audio=false control=false \
-             video_codec=h264 max_size={max_size} video_bit_rate={bitrate} max_fps={max_fps} \
-             stay_awake=true clipboard_autosync=false tunnel_forward=true"
-        );
+        let cmd_str = build_server_command(&scid, max_size, bitrate, max_fps);
         let mut cmd = Command::new(adb_path);
         cmd.args(["-s", &serial, "shell", &cmd_str])
             .stdout(Stdio::null())
@@ -584,6 +774,18 @@ impl SessionManager {
         let mut stream = connect_with_dummy_byte(LOCAL_PORT, my_gen, &self.active_gen, stop)
             .map_err(SessionError::Retry)?;
         let _ = stream.set_read_timeout(Some(Duration::from_millis(1000)));
+
+        // Second socket on the forward tunnel is the control socket (DesktopConnection.java).
+        // Control phone ALWAYS starts off on every connect / reconnect / quality restart.
+        self.clear_control_on_disconnect();
+        if let Ok(ctrl) = TcpStream::connect(("127.0.0.1", LOCAL_PORT)) {
+            let _ = ctrl.set_nodelay(true);
+            let _ = ctrl.set_write_timeout(Some(Duration::from_millis(300)));
+            *self
+                .control_writer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(ctrl));
+        }
 
         let device_name = read_stream_preamble(&mut stream, stop).map_err(SessionError::Retry)?;
         if self.is_cancelled(my_gen, stop) {
@@ -603,6 +805,7 @@ impl SessionManager {
             s.device_name = display_name;
             s.devices.clear();
             s.attempt = 0;
+            s.control_on = false;
             s.stream_gen = my_gen;
         });
 
@@ -618,6 +821,8 @@ impl SessionManager {
                     if !self.should_emit_frame(my_gen) {
                         return Err(SessionError::Stop);
                     }
+                    // Phone rotated or resized: release any held touch immediately.
+                    self.release_active_touch();
                     *self.video_size.lock().unwrap_or_else(|e| e.into_inner()) = (width, height);
                     self.update_status(app, |s| {
                         s.video_size = [width, height];
@@ -771,5 +976,103 @@ mod tests {
         assert!(mgr.apply_phone_settings(&p));
         assert_eq!(mgr.current_status().quality_mode, "clear");
         assert!(!mgr.apply_phone_settings(&p));
+    }
+
+    #[test]
+    fn server_command_disables_audio_and_clipboard_sync() {
+        let cmd = build_server_command("0123abcd", 2392, 16_000_000, 30);
+        assert!(cmd.contains("audio=false"));
+        assert!(cmd.contains("control=true"));
+        assert!(cmd.contains("clipboard_autosync=false"));
+    }
+
+    struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for CaptureWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn setup_live_control_session() -> (SessionManager, Arc<Mutex<Vec<u8>>>) {
+        let mgr = SessionManager::default();
+        let _ = mgr.begin_test_session();
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        *mgr.control_writer.lock().unwrap() = Some(Box::new(CaptureWriter(Arc::clone(&buf))));
+        mgr.set_control_on(true);
+        (mgr, buf)
+    }
+
+    fn recorded_actions(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<u8> {
+        let bytes = buf.lock().unwrap();
+        bytes
+            .as_chunks::<{ crate::phone::control::TOUCH_EVENT_LEN }>()
+            .0
+            .iter()
+            .filter(|c| c[0] == crate::phone::control::TYPE_INJECT_TOUCH_EVENT)
+            .map(|c| c[1])
+            .collect()
+    }
+
+    #[test]
+    fn touch_released_on_control_off_freeze_panic_stop_exit_and_outside_release() {
+        // 1. Control off mid-touch sends ACTION_UP
+        let (mgr, buf) = setup_live_control_session();
+        mgr.send_touch(ACTION_DOWN, 0.5, 0.5).unwrap();
+        assert!(mgr.has_active_touch());
+        assert!(!mgr.set_control_on(false));
+        assert!(!mgr.has_active_touch());
+        assert_eq!(recorded_actions(&buf), vec![ACTION_DOWN, ACTION_UP]);
+
+        // 2. Freeze mid-touch sends ACTION_UP and blocks further down/move/scroll
+        let (mgr, buf) = setup_live_control_session();
+        mgr.send_touch(ACTION_DOWN, 0.3, 0.4).unwrap();
+        assert!(mgr.toggle_freeze());
+        assert!(!mgr.has_active_touch());
+        mgr.send_touch(ACTION_DOWN, 0.5, 0.5).unwrap();
+        mgr.send_scroll(0.0, 1.5).unwrap();
+        assert_eq!(recorded_actions(&buf), vec![ACTION_DOWN, ACTION_UP]);
+        assert_eq!(buf.lock().unwrap().len(), 64);
+
+        // 3. Panic mid-touch sends ACTION_UP and turns Control off
+        let (mgr, buf) = setup_live_control_session();
+        mgr.send_touch(ACTION_DOWN, 0.2, 0.2).unwrap();
+        let snap = mgr.panic_stop_async();
+        assert!(!snap.control_on);
+        assert!(!mgr.has_active_touch());
+        assert_eq!(recorded_actions(&buf), vec![ACTION_DOWN, ACTION_UP]);
+
+        // 4. Explicit release (Hide / Collapse / tab switch / outside release) sends ACTION_UP
+        let (mgr, buf) = setup_live_control_session();
+        mgr.send_touch(ACTION_DOWN, 0.8, 0.8).unwrap();
+        assert!(mgr.release_active_touch());
+        assert!(!mgr.has_active_touch());
+        assert_eq!(recorded_actions(&buf), vec![ACTION_DOWN, ACTION_UP]);
+
+        // 5. Quit cleanup sends ACTION_UP and turns Control off
+        let (mgr, buf) = setup_live_control_session();
+        mgr.send_touch(ACTION_DOWN, 0.4, 0.6).unwrap();
+        mgr.cleanup_on_exit();
+        assert!(!mgr.has_active_touch());
+        assert!(!mgr.is_control_on());
+        assert_eq!(recorded_actions(&buf), vec![ACTION_DOWN, ACTION_UP]);
+
+        // 6. Disconnect clears touch state and turns Control off cleanly
+        let (mgr, _buf) = setup_live_control_session();
+        mgr.send_touch(ACTION_DOWN, 0.5, 0.5).unwrap();
+        mgr.clear_control_on_disconnect();
+        assert!(!mgr.has_active_touch());
+        assert!(!mgr.is_control_on());
+
+        // 7. Quality reconnect turns Control off and releases held touch
+        let (mgr, buf) = setup_live_control_session();
+        mgr.send_touch(ACTION_DOWN, 0.5, 0.5).unwrap();
+        mgr.force_reconnect();
+        assert!(!mgr.has_active_touch());
+        assert!(!mgr.is_control_on());
+        assert_eq!(recorded_actions(&buf), vec![ACTION_DOWN, ACTION_UP]);
     }
 }

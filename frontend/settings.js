@@ -129,6 +129,20 @@
   var phoneTrimLeftVal = document.getElementById('phone-trim-left-val');
   var phoneTrimRight = document.getElementById('phone-trim-right');
   var phoneTrimRightVal = document.getElementById('phone-trim-right-val');
+  var phoneScrollSpeedSlider = document.getElementById('phone-scroll-speed-slider');
+  var phoneScrollSpeedVal = document.getElementById('phone-scroll-speed-val');
+  var phoneStepSmallBtn = document.getElementById('phone-step-small');
+  var phoneStepMediumBtn = document.getElementById('phone-step-medium');
+  var phoneStepHalfBtn = document.getElementById('phone-step-half');
+  var phoneRevOffBtn = document.getElementById('phone-rev-off');
+  var phoneRevOnBtn = document.getElementById('phone-rev-on');
+  var wifiPairAddr = document.getElementById('wifi-pair-addr');
+  var wifiPairCode = document.getElementById('wifi-pair-code');
+  var wifiPairBtn = document.getElementById('wifi-pair-btn');
+  var wifiPairStatus = document.getElementById('wifi-pair-status');
+  var wifiConnectAddr = document.getElementById('wifi-connect-addr');
+  var wifiConnectBtn = document.getElementById('wifi-connect-btn');
+  var wifiConnectStatus = document.getElementById('wifi-connect-status');
   var savePhoneBtn = document.getElementById('save-phone-btn');
   var phoneSaveStatus = document.getElementById('phone-save-status');
 
@@ -146,6 +160,9 @@
   var draftPhoneQuality = 'balanced';
   var draftPhoneAutoInvert = true;
   var draftPhonePreferredSerial = null;
+  var draftPhoneLastWifiAddr = null;
+  var draftScrollStep = 'small';
+  var draftScrollReverse = false;
   var keyInputs = [];
   var keySlotsUi = {};
 
@@ -368,6 +385,12 @@
     phoneTrimBottomVal.textContent = phoneTrimBottom.value + '%';
     phoneTrimLeftVal.textContent = phoneTrimLeft.value + '%';
     phoneTrimRightVal.textContent = phoneTrimRight.value + '%';
+    phoneScrollSpeedVal.textContent = phoneScrollSpeedSlider.value + '%';
+    phoneStepSmallBtn.classList.toggle('active', draftScrollStep === 'small');
+    phoneStepMediumBtn.classList.toggle('active', draftScrollStep === 'medium');
+    phoneStepHalfBtn.classList.toggle('active', draftScrollStep === 'half');
+    phoneRevOffBtn.classList.toggle('active', !draftScrollReverse);
+    phoneRevOnBtn.classList.toggle('active', draftScrollReverse);
   }
 
   function loadSettings() {
@@ -411,6 +434,7 @@
         }
         if (s.phone) {
           draftPhonePreferredSerial = s.phone.preferredSerial || null;
+          draftPhoneLastWifiAddr = s.phone.lastWifiAddr || null;
           draftPhoneQuality = s.phone.qualityMode || 'balanced';
           phonePicOpSlider.value = String(s.phone.pictureOpacity != null ? s.phone.pictureOpacity : 92);
           draftPhoneAutoInvert = s.phone.autoInvert !== false;
@@ -420,6 +444,12 @@
           phoneTrimBottom.value = String(s.phone.trimBottom || 0);
           phoneTrimLeft.value = String(s.phone.trimLeft || 0);
           phoneTrimRight.value = String(s.phone.trimRight || 0);
+          phoneScrollSpeedSlider.value = String(s.phone.scrollSpeedPercent || 40);
+          draftScrollStep = s.phone.scrollStep || 'small';
+          draftScrollReverse = !!s.phone.scrollReverse;
+          if (draftPhoneLastWifiAddr && !wifiConnectAddr.value) {
+            wifiConnectAddr.value = draftPhoneLastWifiAddr;
+          }
         }
         genSaveStatus.textContent = '';
         aiSaveStatus.textContent = '';
@@ -455,6 +485,10 @@
     genSaveStatus.textContent = '';
     aiSaveStatus.textContent = '';
     phoneSaveStatus.textContent = '';
+    wifiPairCode.value = '';
+    wifiPairAddr.value = '';
+    setStatus(wifiPairStatus, '', '');
+    setStatus(wifiConnectStatus, '', '');
     loadSettings();
     refreshKeys();
   }
@@ -580,9 +614,50 @@
     phoneTrimTop,
     phoneTrimBottom,
     phoneTrimLeft,
-    phoneTrimRight
+    phoneTrimRight,
+    phoneScrollSpeedSlider
   ].forEach(function (el) {
     el.addEventListener('input', renderPhoneControls);
+  });
+
+  phoneStepSmallBtn.addEventListener('click', function () { draftScrollStep = 'small'; renderPhoneControls(); });
+  phoneStepMediumBtn.addEventListener('click', function () { draftScrollStep = 'medium'; renderPhoneControls(); });
+  phoneStepHalfBtn.addEventListener('click', function () { draftScrollStep = 'half'; renderPhoneControls(); });
+  phoneRevOffBtn.addEventListener('click', function () { draftScrollReverse = false; renderPhoneControls(); });
+  phoneRevOnBtn.addEventListener('click', function () { draftScrollReverse = true; renderPhoneControls(); });
+
+  wifiPairBtn.addEventListener('click', function () {
+    var addr = (wifiPairAddr.value || '').trim();
+    var code = (wifiPairCode.value || '').trim();
+    wifiPairCode.value = '';
+    if (!addr || !code) {
+      setStatus(wifiPairStatus, 'Enter both pairing IP:port and 6-digit code.', 'err');
+      return;
+    }
+    setStatus(wifiPairStatus, 'Pairing…', '');
+    invoke('phone_wifi_pair_cmd', { addr: addr, code: code })
+      .then(function (msg) {
+        setStatus(wifiPairStatus, msg, 'ok');
+      })
+      .catch(function (err) {
+        setStatus(wifiPairStatus, String(err || 'Pairing failed.'), 'err');
+      });
+  });
+
+  wifiConnectBtn.addEventListener('click', function () {
+    var addr = (wifiConnectAddr.value || '').trim();
+    if (!addr) {
+      setStatus(wifiConnectStatus, 'Enter the Wi-Fi connect IP:port.', 'err');
+      return;
+    }
+    setStatus(wifiConnectStatus, 'Connecting…', '');
+    invoke('phone_wifi_connect_cmd', { addr: addr })
+      .then(function (msg) {
+        setStatus(wifiConnectStatus, msg || 'Connected.', 'ok');
+      })
+      .catch(function (err) {
+        setStatus(wifiConnectStatus, String(err || 'Could not connect.'), 'err');
+      });
   });
 
   savePhoneBtn.addEventListener('click', function () {
@@ -591,6 +666,7 @@
     invoke('update_phone_settings_cmd', {
       payload: {
         preferredSerial: draftPhonePreferredSerial,
+        lastWifiAddr: draftPhoneLastWifiAddr,
         qualityMode: draftPhoneQuality,
         pictureOpacity: Number(phonePicOpSlider.value) || 92,
         autoInvert: draftPhoneAutoInvert,
@@ -599,11 +675,14 @@
         trimTop: Number(phoneTrimTop.value) || 0,
         trimBottom: Number(phoneTrimBottom.value) || 0,
         trimLeft: Number(phoneTrimLeft.value) || 0,
-        trimRight: Number(phoneTrimRight.value) || 0
+        trimRight: Number(phoneTrimRight.value) || 0,
+        scrollSpeedPercent: Number(phoneScrollSpeedSlider.value) || 40,
+        scrollStep: draftScrollStep,
+        scrollReverse: draftScrollReverse
       }
     })
       .then(function () {
-        phoneSaveStatus.textContent = 'Saved. Quality changes apply right away while mirroring.';
+        phoneSaveStatus.textContent = 'Saved. Quality changes apply right away (Control turns Off).';
         loadSettings();
       })
       .catch(function (err) {

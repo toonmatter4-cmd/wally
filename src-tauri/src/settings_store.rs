@@ -31,6 +31,9 @@ pub const MAX_TEXT_SIZE_PERCENT: u32 = 135;
 pub const DEFAULT_TEXT_SIZE_PERCENT: u32 = 100;
 
 pub const DEFAULT_PHONE_PICTURE_OPACITY: u32 = 92;
+pub const MIN_SCROLL_SPEED: u32 = 10;
+pub const MAX_SCROLL_SPEED: u32 = 100;
+pub const DEFAULT_SCROLL_SPEED: u32 = 40;
 
 pub const AI_DEFAULT_BUTTONS: [&str; 5] = ["meeting", "listen", "see", "seePhone", "retry"];
 pub const AI_ALLOWED_BUTTONS: [&str; 7] = [
@@ -254,6 +257,7 @@ impl AiSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct PhoneSettings {
     pub preferred_serial: Option<String>,
+    pub last_wifi_addr: Option<String>,
     /// `"fast"`, `"balanced"` (default), or `"clear"`.
     pub quality_mode: String,
     /// Opacity of the phone video picture only (`20..=100`, default `92`). Keeps buttons crisp.
@@ -269,12 +273,19 @@ pub struct PhoneSettings {
     pub trim_bottom: u32,
     pub trim_left: u32,
     pub trim_right: u32,
+    /// Scroll speed (`10..=100`, default `40`).
+    pub scroll_speed_percent: u32,
+    /// Button scroll step (`"small"`, `"medium"`, or `"half"`).
+    pub scroll_step: String,
+    /// Reverse scroll direction (`false` by default).
+    pub scroll_reverse: bool,
 }
 
 impl Default for PhoneSettings {
     fn default() -> Self {
         Self {
             preferred_serial: None,
+            last_wifi_addr: None,
             quality_mode: "balanced".to_string(),
             picture_opacity: DEFAULT_PHONE_PICTURE_OPACITY,
             auto_invert: true,
@@ -284,6 +295,9 @@ impl Default for PhoneSettings {
             trim_bottom: 0,
             trim_left: 0,
             trim_right: 0,
+            scroll_speed_percent: DEFAULT_SCROLL_SPEED,
+            scroll_step: "small".to_string(),
+            scroll_reverse: false,
         }
     }
 }
@@ -292,6 +306,12 @@ impl PhoneSettings {
     pub fn sanitize(&mut self) {
         self.preferred_serial = self
             .preferred_serial
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        self.last_wifi_addr = self
+            .last_wifi_addr
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -308,6 +328,21 @@ impl PhoneSettings {
         self.trim_bottom = self.trim_bottom.clamp(0, 45);
         self.trim_left = self.trim_left.clamp(0, 45);
         self.trim_right = self.trim_right.clamp(0, 45);
+        self.scroll_speed_percent = self
+            .scroll_speed_percent
+            .clamp(MIN_SCROLL_SPEED, MAX_SCROLL_SPEED);
+        if !matches!(self.scroll_step.as_str(), "small" | "medium" | "half") {
+            self.scroll_step = "small".to_string();
+        }
+    }
+}
+
+/// Toggles between `"fast"` and `"clear"` only (`"balanced"` stays in Settings).
+pub fn toggle_fast_clear(current: &str) -> &'static str {
+    if current == "fast" {
+        "clear"
+    } else {
+        "fast"
     }
 }
 
@@ -650,6 +685,7 @@ mod tests {
     fn phone_settings_sanitize_clamps_ranges_and_mode() {
         let mut p = PhoneSettings {
             preferred_serial: Some("  ".to_string()),
+            last_wifi_addr: Some("  ".to_string()),
             quality_mode: "ultra".to_string(),
             picture_opacity: 5,
             auto_invert: false,
@@ -659,9 +695,13 @@ mod tests {
             trim_bottom: 10,
             trim_left: 99,
             trim_right: 5,
+            scroll_speed_percent: 200,
+            scroll_step: "huge".to_string(),
+            scroll_reverse: true,
         };
         p.sanitize();
         assert_eq!(p.preferred_serial, None);
+        assert_eq!(p.last_wifi_addr, None);
         assert_eq!(p.quality_mode, "balanced");
         assert_eq!(p.picture_opacity, MIN_OPACITY_PERCENT);
         assert_eq!(p.dark_cutoff, 100);
@@ -670,5 +710,11 @@ mod tests {
         assert_eq!(p.trim_bottom, 10);
         assert_eq!(p.trim_left, 45);
         assert_eq!(p.trim_right, 5);
+        assert_eq!(p.scroll_speed_percent, MAX_SCROLL_SPEED);
+        assert_eq!(p.scroll_step, "small");
+        assert!(p.scroll_reverse);
+        assert_eq!(toggle_fast_clear("fast"), "clear");
+        assert_eq!(toggle_fast_clear("clear"), "fast");
+        assert_eq!(toggle_fast_clear("balanced"), "fast");
     }
 }

@@ -55,12 +55,12 @@ test('unbuilt buttons give Step notes while Step 2A and 2B buttons are live and 
   assert.equal(AI_BUTTONS.newTopic.note, '');
   assert.equal(PHONE_BUTTONS.startStop.note, '');
   assert.equal(PHONE_BUTTONS.freeze.note, '');
-  assert.match(PHONE_BUTTONS.scrollUp.note, /Step 3B\./);
-  assert.match(PHONE_BUTTONS.scrollDown.note, /Step 3B\./);
-  assert.match(PHONE_BUTTONS.controlPhone.note, /Step 3B\./);
-  assert.match(PHONE_BUTTONS.fastClear.note, /Step 3B\./);
-  assert.match(PHONE_BUTTONS.scrollLeft.note, /Step 3B\./);
-  assert.match(PHONE_BUTTONS.scrollRight.note, /Step 3B\./);
+  assert.equal(PHONE_BUTTONS.scrollUp.note, '');
+  assert.equal(PHONE_BUTTONS.scrollDown.note, '');
+  assert.equal(PHONE_BUTTONS.controlPhone.note, '');
+  assert.equal(PHONE_BUTTONS.fastClear.note, '');
+  assert.equal(PHONE_BUTTONS.scrollLeft.note, '');
+  assert.equal(PHONE_BUTTONS.scrollRight.note, '');
   assert.match(PHONE_BUTTONS.seePhone.note, /Step 4\./);
   assert.match(AI_BUTTONS.meeting.label, /Off/);
 });

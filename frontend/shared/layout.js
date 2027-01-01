@@ -28,12 +28,12 @@
   var PHONE_BUTTONS = {
     startStop: { id: 'startStop', label: 'Start', note: '' },
     freeze: { id: 'freeze', label: 'Freeze', note: '' },
-    scrollUp: { id: 'scrollUp', label: 'Scroll up', note: 'Scroll up arrives in Step 3B.' },
-    scrollDown: { id: 'scrollDown', label: 'Scroll down', note: 'Scroll down arrives in Step 3B.' },
-    controlPhone: { id: 'controlPhone', label: 'Control phone', note: 'Control phone arrives in Step 3B.' },
-    fastClear: { id: 'fastClear', label: 'Fast / Clear', note: 'Fast / Clear toggle arrives in Step 3B.' },
-    scrollLeft: { id: 'scrollLeft', label: 'Scroll left', note: 'Scroll left arrives in Step 3B.' },
-    scrollRight: { id: 'scrollRight', label: 'Scroll right', note: 'Scroll right arrives in Step 3B.' },
+    scrollUp: { id: 'scrollUp', label: 'Scroll up', note: '' },
+    scrollDown: { id: 'scrollDown', label: 'Scroll down', note: '' },
+    controlPhone: { id: 'controlPhone', label: 'Control phone', note: '' },
+    fastClear: { id: 'fastClear', label: 'Fast / Clear', note: '' },
+    scrollLeft: { id: 'scrollLeft', label: 'Scroll left', note: '' },
+    scrollRight: { id: 'scrollRight', label: 'Scroll right', note: '' },
     seePhone: { id: 'seePhone', label: 'See phone', note: 'See phone arrives in Step 4.' }
   };
 

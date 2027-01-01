@@ -18,12 +18,14 @@ use wally::overlay::{
     toggle_settings_window, trigger_panic, OverlayDiag, OverlayState, OVERLAY_LABEL,
     SETTINGS_LABEL,
 };
+use wally::phone::adb::{adb_connect, adb_pair};
+use wally::phone::control::{analog_scroll_amount, button_scroll_amount};
 use wally::phone::session::SessionManager;
 use wally::phone::status::StatusSnapshot as PhoneStatus;
 use wally::providers::CallContext;
 use wally::settings_store::{
-    default_settings_path, LookSettings, ModelSettings, PhoneSettings, Settings, SettingsState,
-    SideBarSettings,
+    default_settings_path, toggle_fast_clear, LookSettings, ModelSettings, PhoneSettings, Settings,
+    SettingsState, SideBarSettings,
 };
 use wally::tray::setup_tray;
 use wally::web_routing::WebMode;
@@ -530,6 +532,117 @@ fn update_phone_settings_cmd(
     Ok(saved)
 }
 
+#[tauri::command]
+fn toggle_phone_control_cmd(phone: State<'_, Arc<SessionManager>>) -> bool {
+    phone.toggle_control()
+}
+
+#[tauri::command]
+fn toggle_phone_quality_cmd(
+    app: AppHandle,
+    phone: State<'_, Arc<SessionManager>>,
+    settings: State<'_, Arc<SettingsState>>,
+) -> Result<String, String> {
+    let cur = settings.snapshot().phone.quality_mode;
+    let next = toggle_fast_clear(&cur).to_string();
+    let saved = settings.update_and_save(|s| {
+        s.phone.quality_mode = next.clone();
+    })?;
+    let changed = phone.apply_phone_settings(&saved.phone);
+    if changed && phone.is_running() {
+        phone.force_reconnect();
+    }
+    let _ = app.emit("settings_changed", saved);
+    Ok(next)
+}
+
+#[tauri::command]
+fn phone_scroll_button_cmd(
+    direction: f32,
+    axis: Option<String>,
+    phone: State<'_, Arc<SessionManager>>,
+    settings: State<'_, Arc<SettingsState>>,
+) -> Result<(), String> {
+    let ps = settings.snapshot().phone;
+    let delta = button_scroll_amount(
+        &ps.scroll_step,
+        ps.scroll_speed_percent,
+        ps.scroll_reverse,
+        direction,
+    );
+    if axis.as_deref() == Some("x") {
+        phone.send_scroll(delta, 0.0)
+    } else {
+        phone.send_scroll(0.0, delta)
+    }
+}
+
+#[tauri::command]
+fn phone_scroll_analog_cmd(
+    delta: f32,
+    axis: Option<String>,
+    phone: State<'_, Arc<SessionManager>>,
+    settings: State<'_, Arc<SettingsState>>,
+) -> Result<(), String> {
+    let ps = settings.snapshot().phone;
+    let v = analog_scroll_amount(delta, ps.scroll_speed_percent, ps.scroll_reverse);
+    if axis.as_deref() == Some("x") {
+        phone.send_scroll(v, 0.0)
+    } else {
+        phone.send_scroll(0.0, v)
+    }
+}
+
+#[tauri::command]
+fn phone_touch_event_cmd(
+    action: u8,
+    norm_x: f32,
+    norm_y: f32,
+    phone: State<'_, Arc<SessionManager>>,
+) -> Result<(), String> {
+    phone.send_touch(action, norm_x, norm_y)
+}
+
+#[tauri::command]
+fn phone_release_touch_cmd(phone: State<'_, Arc<SessionManager>>) {
+    phone.release_active_touch();
+}
+
+#[tauri::command]
+fn phone_wifi_pair_cmd(
+    addr: String,
+    code: String,
+    phone: State<'_, Arc<SessionManager>>,
+) -> Result<String, String> {
+    let info = match phone.folder_info() {
+        Some(i) => i,
+        None => phone.check_bundled_resources()?,
+    };
+    adb_pair(&info.adb_path, &addr, &code)
+}
+
+#[tauri::command]
+fn phone_wifi_connect_cmd(
+    addr: String,
+    app: AppHandle,
+    phone: State<'_, Arc<SessionManager>>,
+    settings: State<'_, Arc<SettingsState>>,
+) -> Result<String, String> {
+    let info = match phone.folder_info() {
+        Some(i) => i,
+        None => phone.check_bundled_resources()?,
+    };
+    let trimmed = addr.trim().to_string();
+    let msg = adb_connect(&info.adb_path, &trimmed)?;
+    let saved = settings.update_and_save(|s| {
+        s.phone.last_wifi_addr = Some(trimmed.clone());
+        s.phone.preferred_serial = Some(trimmed);
+    })?;
+    phone.set_preferred_serial(saved.phone.preferred_serial.clone());
+    let _ = app.emit("settings_changed", saved);
+    Ok(msg)
+}
+
 fn main() {
     let settings = Arc::new(SettingsState::load(default_settings_path()));
     let snap_init = settings.snapshot();
@@ -610,7 +723,15 @@ fn main() {
             toggle_phone_freeze_cmd,
             select_phone_device_cmd,
             report_decoder_unsupported_cmd,
-            update_phone_settings_cmd
+            update_phone_settings_cmd,
+            toggle_phone_control_cmd,
+            toggle_phone_quality_cmd,
+            phone_scroll_button_cmd,
+            phone_scroll_analog_cmd,
+            phone_touch_event_cmd,
+            phone_release_touch_cmd,
+            phone_wifi_pair_cmd,
+            phone_wifi_connect_cmd
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
